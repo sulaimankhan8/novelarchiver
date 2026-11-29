@@ -90,7 +90,13 @@ func (a *Service) Backup(dest string) (*BackupInfo, error) {
 	last := time.Time{}
 	for _, b := range books {
 		root := filepath.Join(a.store.Root, b.Slug)
+		audioDir := a.store.AudioDir(b.Slug)
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			// Listen-mode audio is a cache that can be re-rendered (and can
+			// be gigabytes): never back it up.
+			if err == nil && d.IsDir() && p == audioDir {
+				return filepath.SkipDir
+			}
 			if err != nil || d.IsDir() || strings.HasSuffix(p, ".tmp") {
 				return err
 			}

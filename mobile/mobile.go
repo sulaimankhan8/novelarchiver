@@ -12,9 +12,11 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"novelarchiver/internal/browser"
+	"novelarchiver/internal/listen"
 	"novelarchiver/internal/manga"
 	"novelarchiver/internal/reader"
 	"novelarchiver/internal/service"
@@ -43,7 +45,11 @@ type Core struct {
 	reader     *reader.Handler
 	manga      *manga.Service
 	mangaFiles *manga.Handler
-	unmetered  func() bool // set by SetNetwork
+	unmetered  func() bool     // set by SetNetwork
+	listen     *listen.Service // nil when this build or device has no voice
+
+	prepareMu     sync.Mutex
+	prepareCancel func() // stops Listen.Prepare (Android's job ended)
 }
 
 // New opens (or creates) the library in libraryDir. driver may be nil.
@@ -75,6 +81,7 @@ func New(libraryDir string, events Events, driver BrowserDriver) (*Core, error) 
 		svc.SetBrowser(site)
 	}
 	c := &Core{svc: svc, reader: &reader.Handler{Store: svc.Store(), Translate: svc.TranslateChapter, Paused: svc.TranslatePause}}
+	c.startListen(libraryDir, emit)
 
 	mopts := manga.ServiceOptions{
 		NoBrowser: site == nil,
@@ -161,6 +168,16 @@ func (c *Core) Call(method string, argsJSON string) (string, error) {
 		}
 		return n
 	}
+	if out, err, ok := c.callListen(method, str, num); ok {
+		if err != nil {
+			return "", err
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	}
 	if out, err, ok := c.callManga(method, args); ok {
 		if err != nil {
 			return "", err
@@ -224,6 +241,9 @@ func (c *Core) Call(method string, argsJSON string) (string, error) {
 			}
 		}
 		out, err = c.svc.SaveSettings(st)
+		if err == nil {
+			c.applyListen(out.(service.Settings))
+		}
 	case "UpdateNovel":
 		out, err = c.svc.UpdateNovel(str(0))
 	case "RetryMissing":
@@ -311,6 +331,9 @@ func (c *Core) LibraryPath() string { return c.svc.LibraryRoot() }
 // Shutdown stops the running downloads (manga first: it shares the site
 // window the novel side closes).
 func (c *Core) Shutdown() {
+	if c.listen != nil {
+		c.listen.Close()
+	}
 	if c.manga != nil {
 		c.manga.Shutdown()
 	}

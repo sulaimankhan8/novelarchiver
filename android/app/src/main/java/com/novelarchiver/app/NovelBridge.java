@@ -440,4 +440,89 @@ public class NovelBridge implements Events {
     void close() {
         pool.shutdownNow();
     }
+
+    // ---- listen mode: the reader's player bar is a remote control for
+    // ChapterPlayer, which plays in ListenService (screen off, lock screen).
+    // State comes back through window.__inkListen (MainActivity).
+
+    private void onPlayer(java.util.function.Consumer<ChapterPlayer> f) {
+        activity.runOnUiThread(() -> f.accept(ChapterPlayer.get(activity)));
+    }
+
+    @JavascriptInterface
+    public void listenStart(String slug, int chapter, int seg, boolean play, double rate) {
+        onPlayer(p -> {
+            ListenService.ensureStarted(activity);
+            p.setPlaybackSpeed((float) rate);
+            p.start(slug, chapter, seg, play);
+        });
+    }
+
+    @JavascriptInterface
+    public void listenPlay() {
+        onPlayer(p -> {
+            ListenService.ensureStarted(activity);
+            p.play();
+        });
+    }
+
+    @JavascriptInterface
+    public void listenPause() {
+        onPlayer(ChapterPlayer::pause);
+    }
+
+    @JavascriptInterface
+    public void listenSeek(double ms) {
+        onPlayer(p -> p.seekTo(Math.max(0, (long) ms)));
+    }
+
+    @JavascriptInterface
+    public void listenSkip(double deltaMs) {
+        onPlayer(p -> p.seekTo(Math.max(0, p.getCurrentPosition() + (long) deltaMs)));
+    }
+
+    @JavascriptInterface
+    public void listenSpeed(double rate) {
+        onPlayer(p -> p.setPlaybackSpeed((float) rate));
+    }
+
+    /** mode "" (off), "min" (minutes of listening) or "chapter" (end of chapter). */
+    @JavascriptInterface
+    public void listenSleep(String mode, int minutes) {
+        onPlayer(p -> p.setSleep(mode, minutes));
+    }
+
+    @JavascriptInterface
+    public void listenSleepAdd(int minutes) {
+        onPlayer(p -> p.addSleep(minutes));
+    }
+
+    @JavascriptInterface
+    public void listenStop() {
+        onPlayer(p -> {
+            p.stopListening();
+            ListenService.stop(activity);
+        });
+    }
+
+    /**
+     * A one-time tip for phones whose makers close apps (playback too) when
+     * they are swiped away from recents ("" elsewhere).
+     */
+    @JavascriptInterface
+    public String listenTip() {
+        String m = android.os.Build.MANUFACTURER == null ? "" : android.os.Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT);
+        if (m.matches(".*(realme|oppo|oneplus|xiaomi|redmi|poco|vivo|iqoo|huawei|honor).*")) {
+            return "On this phone, swiping InkShelfs away from recent apps stops listening. "
+                    + "To keep it playing, open recent apps, tap InkShelfs's menu and choose Lock.";
+        }
+        return "";
+    }
+
+    /** The player's last state as JSON ("null" before any listening). */
+    @JavascriptInterface
+    public String listenState() {
+        ChapterPlayer p = ChapterPlayer.peek();
+        return p == null ? "null" : p.stateJson();
+    }
 }

@@ -141,7 +141,8 @@ type Store struct {
 }
 
 // DefaultRoot is %AppData%/NovelArchiver/library (or the platform
-// equivalent). NOVELARCHIVER_LIBRARY overrides it.
+// equivalent). NOVELARCHIVER_LIBRARY overrides it. The folder and
+// variable keep their pre-InkShelfs names so existing libraries carry over.
 func DefaultRoot() string {
 	if v := os.Getenv("NOVELARCHIVER_LIBRARY"); v != "" {
 		return v
@@ -355,6 +356,10 @@ func (s *Store) WriteFile(slug, rel string, data []byte) error {
 	return os.WriteFile(p, data, 0o644)
 }
 
+// AudioDir is where listen mode keeps a book's rendered audio. It is a
+// cache: never backed up, and safe to delete at any time.
+func (s *Store) AudioDir(slug string) string { return filepath.Join(s.dir(slug), "audio") }
+
 // FilePath resolves a file inside a book folder, refusing path escapes.
 func (s *Store) FilePath(slug, rel string) (string, error) {
 	if err := validSlug(slug); err != nil {
@@ -427,6 +432,12 @@ func (s *Store) Size(slug string) int64 {
 type Reading struct {
 	Chapter int       `json:"chapter"`
 	At      time.Time `json:"at"`
+	// Seg is the narration segment listen mode stopped at in Chapter (0 =
+	// the start). Reading and listening share this one position.
+	Seg int `json:"seg,omitempty"`
+	// ListenedAt is when listen mode last saved its place in this book
+	// (the shelf's "Continue listening").
+	ListenedAt time.Time `json:"listenedAt,omitempty"`
 }
 
 // Reading returns the saved reading place (zero if none).
@@ -441,15 +452,32 @@ func (s *Store) Reading(slug string) Reading {
 	return r
 }
 
-// SetReading records the chapter the reader is on.
+// SetReading records the chapter the reader is on. Reopening the same
+// chapter keeps the listening place inside it.
 func (s *Store) SetReading(slug string, chapter int) error {
+	r := s.Reading(slug)
+	seg := 0
+	if r.Chapter == chapter {
+		seg = r.Seg
+	}
+	return s.setReading(slug, Reading{Chapter: chapter, Seg: seg, ListenedAt: r.ListenedAt})
+}
+
+// SetListenPosition records the chapter and narration segment listen mode
+// is at.
+func (s *Store) SetListenPosition(slug string, chapter, seg int) error {
+	return s.setReading(slug, Reading{Chapter: chapter, Seg: seg, ListenedAt: time.Now()})
+}
+
+func (s *Store) setReading(slug string, r Reading) error {
 	if err := validSlug(slug); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(s.dir(slug), "book.json")); err != nil {
 		return err
 	}
-	data, _ := json.Marshal(Reading{Chapter: chapter, At: time.Now()})
+	r.At = time.Now()
+	data, _ := json.Marshal(r)
 	tmp := filepath.Join(s.dir(slug), "reading.json.tmp")
 	if err := writeSynced(tmp, data); err != nil {
 		return err

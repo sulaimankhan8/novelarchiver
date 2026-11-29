@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"novelarchiver/internal/library"
+	"novelarchiver/internal/listen"
 )
 
 // Handler serves /library/... from a Store.
@@ -29,10 +30,24 @@ type Handler struct {
 	Translate func(ctx context.Context, slug string, n int) error
 	// Paused is how long Google has asked the app to wait (nil: never).
 	Paused func() time.Duration
+	// Listen renders chapters to audio for the player (nil: no listen mode).
+	Listen *listen.Service
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/library/")
+	if rest == "_listen/preview" && h.Listen != nil {
+		h.listenPreview(w, r)
+		return
+	}
+	if rest == "_listen/say" && h.Listen != nil {
+		h.listenSay(w, r)
+		return
+	}
+	if strings.HasPrefix(rest, "_listen/") {
+		h.listenAsset(w, r, strings.TrimPrefix(rest, "_listen/"))
+		return
+	}
 	parts := strings.SplitN(rest, "/", 2)
 	slug := parts[0]
 	sub := ""
@@ -59,6 +74,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.ServeFile(w, r, p)
+	case strings.HasPrefix(sub, "listen/") && h.Listen != nil:
+		h.listenRoute(w, r, b, strings.TrimPrefix(sub, "listen/"))
 	case strings.HasPrefix(sub, "img/"):
 		p, err := h.Store.FilePath(slug, sub)
 		if err != nil {
@@ -70,6 +87,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(sub)
 		if err != nil {
 			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("part") == "json" {
+			h.chapterPart(w, b, n)
+			return
+		}
+		if r.URL.Query().Get("spoken") == "1" {
+			h.spoken(w, b, n)
 			return
 		}
 		trErr := ""
@@ -154,6 +179,13 @@ func (h *Handler) chapter(w http.ResponseWriter, b *library.Book, n int, origina
 	if !missing {
 		_ = h.Store.SetReading(b.Slug, n) // the library shows "Continue · Ch. n"
 	}
+	// Listening narrates the English text, so it's offered when that is
+	// what the page shows.
+	canListen := h.Listen != nil && !missing && (!foreign || showEN)
+	resumeSeg := 0
+	if rd := h.Store.Reading(b.Slug); rd.Chapter == n {
+		resumeSeg = rd.Seg
+	}
 	prev, next := 0, 0
 	if idx > 0 {
 		prev = b.Chapters[idx-1].Number
@@ -161,12 +193,17 @@ func (h *Handler) chapter(w http.ResponseWriter, b *library.Book, n int, origina
 	if idx < len(b.Chapters)-1 {
 		next = b.Chapters[idx+1].Number
 	}
+	// Listening moves on to the next chapter it can read, and says which
+	// ones it skipped.
+	nextListen, skipped := listen.NextListenable(b, n)
 	render(w, chapterTmpl, map[string]any{
 		"Book": b, "Ch": c, "Body": template.HTML(body), "Missing": missing,
 		"Prev": prev, "Next": next, "Total": len(b.Chapters),
 		"Foreign": foreign, "ShowEN": showEN, "Untranslated": untranslated && !original,
 		"Lang": htmlLang, "Query": template.URL(query), "OrigLabel": origLabel(b.Language),
 		"CanTranslate": canTranslate && paused == 0, "TranslateErr": trErr, "Auto": auto, "PausedMin": pausedMin,
+		"Listen": canListen, "ResumeSeg": resumeSeg,
+		"NextListen": nextListen, "SkipNote": listen.SkipNotice(b, skipped, nextListen),
 	})
 }
 
@@ -269,18 +306,20 @@ box-shadow:0 12px 24px -16px rgba(0,0,0,.35)}
 .aa-step button:disabled{opacity:.4;cursor:default}
 .aa-step output{min-width:4.5ch;text-align:center;font-variant-numeric:tabular-nums;color:var(--muted)}
 @media (max-width:640px){.aa-wide{display:none}.aa-row{flex-direction:column;align-items:stretch}.aa-seg{display:flex}.aa-seg button{flex:1}.aa-step{justify-content:space-between}}
-</style></head><body>
+</style>{{if .Listen}}
+<link rel="stylesheet" href="/library/_listen/player.css">{{end}}</head><body data-slug="{{.Book.Slug}}" data-ch="{{.Ch.Number}}" data-book="{{.Book.Title}}"{{if .Listen}} data-listen="1" data-seg="{{.ResumeSeg}}" data-next-listen="{{.NextListen}}" data-skip-note="{{.SkipNote}}"{{end}}>
 <div class="bar">
  <a href="/#/novel/{{.Book.Slug}}" aria-label="Novel page and chapters">☰ Contents</a>
  <span class="title">{{.Book.Title}} — {{.Ch.Number}}/{{.Total}}</span>
  {{if .Foreign}}<span class="lang" role="group" aria-label="Text language"><a href="?" data-text="" aria-current="{{if .ShowEN}}true{{else}}false{{end}}" lang="en">EN</a><a href="?text=original" data-text="original" aria-current="{{if .ShowEN}}false{{else}}true{{end}}" lang="{{.Book.Language}}">{{.OrigLabel}}</a></span>{{end}}
+ {{if .Listen}}<button id="listen" type="button" aria-label="Listen to this chapter" aria-pressed="false" title="Listen (L)"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><rect x="3" y="14" width="5" height="7" rx="2" fill="currentColor"/><rect x="16" y="14" width="5" height="7" rx="2" fill="currentColor"/></svg></button>{{end}}
  <button id="theme" type="button" aria-label="Reading settings" aria-expanded="false" aria-controls="aa">Aa</button>
 </div>
 <div class="aa" id="aa" role="dialog" aria-label="Reading settings" hidden><div class="aa-in" id="aaIn"></div></div>
 <main><article>
 {{if .Missing}}<h1 class="ch-title">{{.Ch.Title}}</h1>
 <p class="missing">This chapter isn't downloaded{{if .Ch.Error}} ({{.Ch.Error}}){{end}}. Press <b>Update</b> on the <a href="/#/novel/{{.Book.Slug}}">novel page</a> to fetch it.</p>
-{{else}}{{if .Untranslated}}<p class="note" lang="en">{{if .Auto}}Translating this chapter…{{else if .TranslateErr}}Couldn't translate it: {{.TranslateErr}}{{else if .PausedMin}}Google Translate asked the app to take a break, so this chapter is shown as it was written. It's translated by itself in about {{.PausedMin}} min.{{else}}This chapter isn't translated yet, so it's shown as it was written.{{end}}{{if and .CanTranslate (not .Auto)}} <a class="tr-now" href="?translate=now" onclick="this.textContent='Translating…';this.setAttribute('aria-disabled','true')">Translate now</a>{{end}}</p>{{end}}{{.Body}}{{end}}
+{{else}}{{if .Untranslated}}<p class="note" lang="en">{{if .Auto}}Translating this chapter…{{else if .TranslateErr}}Couldn't translate it: {{.TranslateErr}}{{else if .PausedMin}}Google Translate asked the app to take a break, so this chapter is shown as it was written. It's translated by itself in about {{.PausedMin}} min.{{else}}This chapter isn't translated yet, so it's shown as it was written.{{end}}{{if and .CanTranslate (not .Auto)}} <a class="tr-now" href="?translate=now" onclick="this.textContent='Translating…';this.setAttribute('aria-disabled','true')">Translate now</a>{{end}}</p>{{end}}<div id="ch-text">{{.Body}}</div>{{end}}
 </article>
 <nav class="nav">
  {{if .Prev}}<a href="{{.Prev}}{{.Query}}" rel="prev">← Previous</a>{{else}}<span>← Previous</span>{{end}}
@@ -341,7 +380,8 @@ box-shadow:0 12px 24px -16px rgba(0,0,0,.35)}
    if(!aa.hidden)paint();
  });
 })();
-</script></body></html>`))
+</script>{{if .Listen}}
+<script src="/library/_listen/player.js" defer></script>{{end}}</body></html>`))
 
 var tocTmpl = template.Must(template.New("toc").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

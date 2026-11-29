@@ -18,12 +18,47 @@ type Settings struct {
 	Revise       string `json:"revise"`       // all, recent, off
 	UpdateOnOpen bool   `json:"updateOnOpen"` // update all when the app opens
 	WifiOnly     bool   `json:"wifiOnly"`     // Android: pause on mobile data
+	// Listen mode keeps audio for recent chapters only: at most this many
+	// chapters (5, 10, 20, 50) and this many MB (250, 500, 1000, 2000).
+	ListenChapters int `json:"listenChapters"`
+	ListenMB       int `json:"listenMB"`
+	// The voices that read the story and the System's lines.
+	ListenNarrator string `json:"listenNarrator"`
+	ListenSystem   string `json:"listenSystem"`
+	// ListenPauses is the pause length between sentences and paragraphs:
+	// "short", "normal" or "long".
+	ListenPauses string `json:"listenPauses"`
+	// ListenEngine is which voice reads on Android: "auto" (Phonon, or the
+	// phone's own voice on phones too slow for it), "phonon" or "system".
+	ListenEngine string `json:"listenEngine"`
+	// What is read aloud: System boxes ("auto", "full", "first", "skip"),
+	// author and translator notes ("auto", "read", "end", "skip") and the
+	// chime for passed-over boxes ("off", "subtle", "game").
+	ListenBoxes string `json:"listenBoxes"`
+	ListenNotes string `json:"listenNotes"`
+	ListenChime string `json:"listenChime"`
+	// Who speaks ("narrator", "system" = narrator and System, "full" =
+	// characters too) and how the System sounds ("clean", "speaker",
+	// "room").
+	ListenCast  string `json:"listenCast"`
+	ListenSound string `json:"listenSound"`
 }
+
+// ListenLimits is the audio cache size: chapters and bytes.
+func (s Settings) ListenLimits() (chapters int, bytes int64) {
+	return s.ListenChapters, int64(s.ListenMB) << 20
+}
+
+// DefaultListenChapters and DefaultListenMB size the listening audio cache
+// until the user picks: phones use less (mobile sets 5 and 250).
+var DefaultListenChapters, DefaultListenMB = 10, 500
 
 // DefaultSettings are used until the user changes something.
 func DefaultSettings() Settings {
 	return Settings{Theme: "system", Chime: true, Notify: true, Speed: "balanced",
-		KeepImages: true, Revise: "all", WifiOnly: true}
+		KeepImages: true, Revise: "all", WifiOnly: true, ListenChapters: DefaultListenChapters, ListenMB: DefaultListenMB,
+		ListenNarrator: "Miles", ListenSystem: "Maeve", ListenPauses: "normal", ListenEngine: "auto",
+		ListenBoxes: "auto", ListenNotes: "auto", ListenChime: "subtle", ListenCast: "system", ListenSound: "speaker"}
 }
 
 func (s Settings) speed() int {
@@ -62,6 +97,57 @@ func (s *Settings) normalise() {
 	case "all", "recent", "off":
 	default:
 		s.Revise = d.Revise
+	}
+	switch s.ListenChapters {
+	case 5, 10, 20, 50:
+	default:
+		s.ListenChapters = d.ListenChapters
+	}
+	switch s.ListenMB {
+	case 250, 500, 1000, 2000:
+	default:
+		s.ListenMB = d.ListenMB
+	}
+	if s.ListenNarrator == "" || len(s.ListenNarrator) > 80 {
+		s.ListenNarrator = d.ListenNarrator
+	}
+	switch s.ListenBoxes {
+	case "auto", "full", "first", "skip":
+	default:
+		s.ListenBoxes = d.ListenBoxes
+	}
+	switch s.ListenNotes {
+	case "auto", "read", "end", "skip":
+	default:
+		s.ListenNotes = d.ListenNotes
+	}
+	switch s.ListenCast {
+	case "narrator", "system", "full":
+	default:
+		s.ListenCast = d.ListenCast
+	}
+	switch s.ListenSound {
+	case "clean", "speaker", "room":
+	default:
+		s.ListenSound = d.ListenSound
+	}
+	switch s.ListenChime {
+	case "off", "subtle", "game":
+	default:
+		s.ListenChime = d.ListenChime
+	}
+	switch s.ListenEngine {
+	case "auto", "phonon", "system":
+	default:
+		s.ListenEngine = d.ListenEngine
+	}
+	switch s.ListenPauses {
+	case "short", "normal", "long":
+	default:
+		s.ListenPauses = d.ListenPauses
+	}
+	if s.ListenSystem == "" || len(s.ListenSystem) > 80 {
+		s.ListenSystem = d.ListenSystem
 	}
 }
 

@@ -146,9 +146,11 @@
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     arrow: '<path d="M5 12h14M12 5l7 7-7 7"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
     back: '<path d="m15 18-6-6 6-6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+    headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
     refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
     more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
@@ -238,7 +240,7 @@
   }
 
   // ---------------------------------------------------------------- state
-  const DEFAULT_SETTINGS = { theme: 'system', chime: true, notify: true, speed: 'balanced', keepImages: true, revise: 'all', updateOnOpen: false, wifiOnly: true };
+  const DEFAULT_SETTINGS = { theme: 'system', chime: true, notify: true, speed: 'balanced', keepImages: true, revise: 'all', updateOnOpen: false, wifiOnly: true, listenChapters: 10, listenMB: 500, listenNarrator: 'Miles', listenSystem: 'Maeve', listenPauses: 'normal', listenEngine: 'auto', listenBoxes: 'auto', listenNotes: 'auto', listenChime: 'subtle', listenCast: 'system', listenSound: 'speaker' };
   const state = {
     platform: 'desktop',
     settings: Object.assign({}, DEFAULT_SETTINGS, store.get('na-settings', {})),
@@ -1450,7 +1452,54 @@
         <div class="lib-head__sel">${hasStatus ? `<label>Status <select class="select" id="statusSel">${[['any', 'Any'], ['ongoing', 'Ongoing'], ['completed', 'Completed'], ['hiatus', 'On hiatus']].map(([v, l]) => `<option value="${v}" ${state.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
         <label>Sort <select class="select" id="sortSel">${[['read', 'Last read'], ['added', 'Recently added'], ['title', 'Title'], ['chapters', 'Most chapters']].map(([v, l]) => `<option value="${v}" ${state.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
       </div>
+      <div id="listenStrip">${listenStrip()}</div>
       <div class="chips" role="group" aria-label="Filter library">${chips}</div>${grid}`);
+  }
+
+  // "Continue listening": the book last listened to. On Android, while the
+  // app is reading a chapter aloud (in its media service), it's a small
+  // player instead, kept current by the player's state pushes.
+  function listenStrip() {
+    if (!state.canListen) return '';
+    const ns = state.nowListening;
+    if (ns && ns.active) {
+      const n = novelBySlug(ns.slug);
+      const title = n ? niceTitle(n.title) : ns.book || '';
+      const pct = ns.total ? Math.min(1, ns.ms / ns.total) : 0;
+      const on = !!ns.want;
+      return `<div class="listen-strip" role="region" aria-label="Now listening">
+        <a class="listen-strip__cover" href="/library/${encodeURIComponent(ns.slug)}/${ns.ch}" aria-hidden="true" tabindex="-1">${n ? coverHTML(n.cover, n.title, n.author, true) : ''}</a>
+        <span class="listen-strip__txt"><b>${esc(title)}</b><span>Ch. ${num(ns.ch)} · ${esc(ns.title || '')}</span>
+          <span class="bar bar--thin" aria-hidden="true"><i style="--p:${pct}"></i></span></span>
+        <button type="button" class="btn btn--md listen-strip__play" data-act="ls-toggle" aria-label="${on ? 'Pause' : 'Play'}">${icon(on ? 'pause' : 'play', 16)}</button>
+        <a class="btn btn--md" href="/library/${encodeURIComponent(ns.slug)}/${ns.ch}">Open</a>
+      </div>`;
+    }
+    const t = (x) => (x ? new Date(x).getTime() || 0 : 0);
+    const n = state.novels.filter((x) => t(x.listenedAt) > 0 && x.lastRead)
+      .sort((a, b) => t(b.listenedAt) - t(a.listenedAt))[0];
+    if (!n || Date.now() - t(n.listenedAt) > 30 * 86400 * 1000 || store.get('na-ls-hide') === n.listenedAt) return '';
+    return `<div class="listen-strip" role="region" aria-label="Continue listening">
+      <a class="listen-strip__cover" href="#/novel/${encodeURIComponent(n.slug)}" aria-hidden="true" tabindex="-1">${coverHTML(n.cover, n.title, n.author, true)}</a>
+      <span class="listen-strip__txt"><b>${esc(niceTitle(n.title))}</b><span>Continue listening · Ch. ${num(n.lastRead)}</span></span>
+      <a class="btn btn--primary btn--md" href="/library/${encodeURIComponent(n.slug)}/${n.lastRead}?listen=1">${icon('headphones', 15)} Listen</a>
+      <button type="button" class="btn btn--ghost btn--md listen-strip__x" data-act="ls-hide" data-at="${esc(n.listenedAt)}" aria-label="Hide">${icon('x', 15)}</button>
+    </div>`;
+  }
+  function paintListenStrip() {
+    const box = $('#listenStrip');
+    if (!box) return;
+    const h = listenStrip();
+    if (box.innerHTML !== h) box.innerHTML = h;
+  }
+  if (window.NovelBridge && typeof window.NovelBridge.listenState === 'function') {
+    try { state.nowListening = JSON.parse(window.NovelBridge.listenState()); } catch (e) { state.nowListening = null; }
+    window.__inkListen = (st) => {
+      const was = state.nowListening;
+      state.nowListening = st;
+      // Pushes come twice a second while playing: repaint only what changed.
+      if (!was || !st || was.active !== st.active || was.want !== st.want || was.ch !== st.ch || Math.abs((was.ms || 0) - (st.ms || 0)) > 4000) paintListenStrip();
+    };
   }
   document.addEventListener('change', (e) => {
     const t = e.target;
@@ -1476,6 +1525,9 @@
       { label: 'Check for new', fn: () => updateNovel(slug) },
       { label: 'Export EPUB', fn: () => exportEpub(slug) },
     ];
+    if (state.canListen && n.cleanCount) {
+      items.splice(1, 0, { label: 'Listen', fn: () => { location.href = `/library/${encodeURIComponent(slug)}/${n.lastRead || ''}?listen=1`; } });
+    }
     if (n.url) items.push({ label: 'Open original page', fn: () => openExternal(n.url) });
     items.push('sep', { label: 'Remove…', danger: true, fn: () => removeNovel(slug) });
     openMenu(anchor, items);
@@ -1675,6 +1727,10 @@
           ${d.description ? `<div><p class="synopsis${state.synopsisOpen ? ' is-open' : ''}" id="synopsis">${esc(d.description)}</p><button type="button" class="btn btn--link" data-act="synopsis" style="padding-left:0">${state.synopsisOpen ? 'Less' : 'More'}</button></div>` : ''}
           <div class="actions">
             <a class="btn btn--primary btn--lg" href="${readHref}" ${okChapters.length ? '' : 'aria-disabled="true"'}>${icon('book', 17)} ${readLabel}</a>
+            ${state.canListen && okChapters.length ? `<a class="btn btn--lg" href="${readHref}?listen=1" title="Listen from where you are (L in the reader)">${icon('headphones', 17)} Listen</a>` : ''}
+            ${state.canListen && okChapters.length ? `<button type="button" class="btn btn--ghost btn--lg" data-act="pronunciation" data-slug="${esc(d.slug)}" title="How names are said when listening">Pronunciation</button>` : ''}
+            ${state.canListen && okChapters.length ? `<button type="button" class="btn btn--ghost btn--lg" data-act="cast" data-slug="${esc(d.slug)}" title="Voices for the characters (full cast)">Cast</button>` : ''}
+            ${state.canListen && okChapters.length ? `<button type="button" class="btn btn--ghost btn--lg" data-act="offline" data-slug="${esc(d.slug)}" title="Prepare chapters to listen to without making them on the spot">${icon('download', 15)} Offline</button>` : ''}
             <button type="button" class="btn btn--lg aa-btn" data-act="reading" aria-label="Reading settings: font, size, theme" title="Reading settings"><span aria-hidden="true">Aa</span><span class="wide">Reading</span></button>
             <button type="button" class="btn btn--lg" data-act="update" data-slug="${esc(d.slug)}">${icon('refresh', 16)} Check for new</button>
             <button type="button" class="btn btn--lg" data-act="epub" data-slug="${esc(d.slug)}" ${okChapters.length ? '' : 'disabled'}>${icon('download', 16)} <span><span class="wide">Export </span>EPUB</span></button>
@@ -1885,13 +1941,13 @@
     try { const s = await api('GetSettings'); if (s) { state.settings = Object.assign({}, state.settings, s); store.set('na-settings', state.settings); } } catch (e) {}
     if (route().name !== 'settings') return;
     const s = state.settings, st = state.stats || {};
-    const seg = (key, opts, label) => `<div class="seg" role="radiogroup" aria-label="${esc(label)}">${opts.map(([v, l]) => `<button type="button" role="radio" aria-checked="${s[key] === v}" data-set="${key}" data-val="${v}">${l}</button>`).join('')}</div>`;
+    const seg = (key, opts, label) => `<div class="seg" role="radiogroup" aria-label="${esc(label)}">${opts.map(([v, l]) => `<button type="button" role="radio" aria-checked="${String(s[key]) === String(v)}" data-set="${key}" data-val="${v}"${typeof v === 'number' ? ' data-num="1"' : ''}>${l}</button>`).join('')}</div>`;
     const sw = (key, label) => `<span class="switch"><input type="checkbox" role="switch" data-set="${key}" aria-label="${esc(label)}" ${s[key] ? 'checked' : ''}><span></span></span>`;
     const row = (title, hint, control) => `<div class="set-row"><span class="set-row__txt"><b>${title}</b>${hint ? `<span>${hint}</span>` : ''}</span>${control}</div>`;
     const desktop = state.platform === 'desktop';
     main.innerHTML = `<div class="wrap settings">
       <nav aria-label="Settings sections" class="only-wide-nav">
-        ${[['appearance', 'Appearance'], ['reading', 'Reading'], ['downloads', 'Downloads'], ['updates', 'Updates']].concat(MG() ? [['manga', 'Manga']] : []).concat([['storage', 'Storage'], ['about', 'About']]).map(([id, l], i) => `<a href="#/settings" data-jump="${id}" class="${i === 0 ? 'is-on' : ''}">${l}</a>`).join('')}
+        ${[['appearance', 'Appearance'], ['reading', 'Reading']].concat(state.canListen ? [['listening', 'Listening']] : []).concat([['downloads', 'Downloads'], ['updates', 'Updates']]).concat(MG() ? [['manga', 'Manga']] : []).concat([['storage', 'Storage'], ['about', 'About']]).map(([id, l], i) => `<a href="#/settings" data-jump="${id}" class="${i === 0 ? 'is-on' : ''}">${l}</a>`).join('')}
       </nav>
       <div class="settings__body">
         <div class="stack" style="gap:4px"><a class="back" href="#/">${icon('back', 16)} Library</a><h1 class="page-h" style="font-size:40px">Settings</h1></div>
@@ -1901,6 +1957,18 @@
           ${row('Notify me when a site needs me', 'A system notification when you’re in another app, so a paused download doesn’t sit unnoticed.', sw('notify', 'System notifications'))}
         </div></section>
         <section class="set-group" id="reading" aria-labelledby="sR"><h2 class="section-h" id="sR">Reading</h2><div class="card" style="padding:6px 18px 18px">${readingPanel()}</div></section>
+        ${state.canListen ? `<section class="set-group" id="listening" aria-labelledby="sL"><h2 class="section-h" id="sL">Listening</h2><div class="card">
+          <div id="voiceRows">${row('Voice', 'Checking…', '')}</div>
+          ${row('Pauses', 'The gaps between sentences and paragraphs. Changing it makes chapters again.', seg('listenPauses', [['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']], 'Pause length'))}
+          ${row('Who speaks', 'Full cast gives characters their own voices (with Phonon; set them from a novel’s Cast). Narrator only reads System boxes too.', seg('listenCast', [['narrator', 'Narrator only'], ['system', 'Narrator + System'], ['full', 'Full cast']], 'Who speaks'))}
+          ${row('System sound', 'How System boxes sound: a plain voice, a faint speaker, or a speaker in a small room.', seg('listenSound', [['clean', 'Clean'], ['speaker', 'Speaker'], ['room', 'Room']], 'System sound'))}
+          ${row('System boxes', 'Auto reads short pop-ups, gives long ones their first line and a chime, and reads only what changed on status sheets. The page always shows the whole box.', seg('listenBoxes', [['auto', 'Auto'], ['full', 'All lines'], ['first', 'First line'], ['skip', 'Skip']], 'System boxes'))}
+          ${row('Author’s notes', 'Auto skips notes that repeat earlier chapters’ (Patreon plugs, schedules).', seg('listenNotes', [['auto', 'Auto'], ['read', 'Read'], ['end', 'At the end'], ['skip', 'Skip']], 'Author and translator notes'))}
+          ${row('Chime', 'Plays where a box is passed over.', seg('listenChime', [['off', 'Off'], ['subtle', 'Subtle'], ['game', 'Game']], 'Chime'))}
+          ${row('Keep audio for', 'Chapters you listen to are turned into audio and kept for a while. Older chapters, starting with ones you finished, are deleted and made again if you play them.', seg('listenChapters', [[5, '5 chapters'], [10, '10'], [20, '20'], [50, '50']], 'Chapters of audio to keep'))}
+          ${row('Use at most', 'About 25 MB per chapter. The chapter playing and the next one are always kept.', seg('listenMB', [[250, '250 MB'], [500, '500 MB'], [1000, '1 GB'], [2000, '2 GB']], 'Space for listening audio'))}
+          ${row('<span id="listenUse">Listening audio</span>', '<span id="listenUseHint">Checking…</span>', `<button type="button" class="btn btn--ghost btn--md" data-act="clear-audio">Clear</button>`)}
+        </div></section>` : ''}
         <section class="set-group" id="downloads" aria-labelledby="sD"><h2 class="section-h" id="sD">Downloads</h2><div class="card">
           ${row('Default speed', 'Gentle is easiest on the site, Fast finishes soonest. Requests to any one site are always limited and spaced out.', seg('speed', [['gentle', 'Gentle'], ['balanced', 'Balanced'], ['fast', 'Fast']], 'Default speed'))}
           ${row('Keep chapter images', 'The default for new novels. You can change it each time you add one.', sw('keepImages', 'Keep chapter images'))}
@@ -1926,17 +1994,112 @@
     $$('[data-set]', main).forEach((el) => {
       const key = el.dataset.set;
       if (el.tagName === 'INPUT') el.addEventListener('change', () => saveSettings({ [key]: el.checked }));
-      else el.addEventListener('click', () => {
-        saveSettings({ [key]: el.dataset.val });
+      else el.addEventListener('click', async () => {
+        await saveSettings({ [key]: el.dataset.num ? Number(el.dataset.val) : el.dataset.val });
+        if (key === 'listenChapters' || key === 'listenMB') paintListenUse();
         $$(`[data-set="${key}"]`, main).forEach((b) => b.setAttribute('aria-checked', b === el));
       });
     });
     if (MG()) window.Manga.wireSettings(main);
+    if (state.canListen) { paintListenUse(); paintVoices(); }
     $$('[data-jump]', main).forEach((a) => a.addEventListener('click', (e) => {
       e.preventDefault();
       const t = $('#' + a.dataset.jump); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
       $$('[data-jump]', main).forEach((x) => x.classList.toggle('is-on', x === a));
     }));
+  }
+
+  // The listening voice: download it once, then pick who reads what.
+  let voicePreview = null;
+  async function paintVoices(p) {
+    const box = $('#voiceRows');
+    if (!box) return;
+    try { p = p || await api('GetVoices'); } catch (e) { box.innerHTML = ''; return; }
+    const row = (title, hint, control) => `<div class="set-row"><span class="set-row__txt"><b>${title}</b>${hint ? `<span>${hint}</span>` : ''}</span>${control}</div>`;
+    // Android: Phonon, or the phone's own voice (auto on phones too slow for Phonon).
+    let engineRow = '';
+    if (state.platform === 'android') {
+      try {
+        const e = await api('GetListenEngine');
+        const speed = e.rtf ? ` (${e.rtf.toFixed(2)} s of work per second of speech)` : '';
+        const why = e.tier === 'live' ? `This phone makes speech quickly${speed}: chapters are ready almost at once.`
+          : e.tier === 'ahead' ? `This phone only just keeps up${speed}, so the next chapters are prepared while you listen.`
+          : e.tier === 'slow' ? `This phone is too slow for Phonon${speed}, so Auto reads with the phone’s own voice.`
+          : 'Auto uses Phonon, or the phone’s own voice on phones too slow for it. The phone’s voice needs no download.';
+        const opts = [['auto', 'Auto'], ['phonon', 'Phonon'], ['system', 'Phone’s voice']];
+        engineRow = row('Who reads', esc(why), `<select class="select" data-engine aria-label="Voice engine">${opts.map(([v, l]) => `<option value="${v}" ${e.choice === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`);
+      } catch (err) { engineRow = ''; }
+    }
+    if (!p.installed) {
+      const pct = p.total ? p.done / p.total : 0;
+      const hint = p.downloading
+        ? `<span style="display:flex;flex-direction:column;gap:6px;margin-top:4px"><span class="bar" style="width:min(320px,100%)"><i style="--p:${pct}"></i></span>${esc(mb(p.done))} of ${esc(mb(p.total || p.sizeBytes))}</span>`
+        : `The Phonon voice and the program that runs it, ${esc(mb(p.sizeBytes))}. Downloaded once, then listening works offline.${p.error ? `<br><span style="color:var(--bad)">${esc(p.error)}</span>` : ''}`;
+      box.innerHTML = engineRow + row('Voice', hint, p.downloading
+        ? `<button type="button" class="btn btn--ghost btn--md" data-voice-act="cancel">Cancel</button>`
+        : `<button type="button" class="btn btn--primary btn--md" data-voice-act="download">${icon('download', 15)} ${p.error ? 'Try again' : 'Download'}</button>`);
+    } else {
+      const groups = {};
+      (p.voices || []).forEach((v) => { (groups[v.group] = groups[v.group] || []).push(v); });
+      const pick = (key, cur, label) => `<span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><select class="select" data-voice="${key}" aria-label="${esc(label)}">${Object.keys(groups).map((g) => `<optgroup label="${esc(g)}">${groups[g].map((v) => `<option value="${esc(v.name)}" ${v.name === cur ? 'selected' : ''} title="${esc(v.description || '')}">${esc(v.name)}</option>`).join('')}</optgroup>`).join('')}</select><button type="button" class="btn btn--ghost btn--md" data-voice-act="preview" data-for="${key}">${icon('headphones', 15)} Preview</button></span>`;
+      box.innerHTML = engineRow + row('Narrator', 'Reads the story. Changing it makes chapters again in the new voice.', pick('listenNarrator', p.narrator, 'Narrator voice'))
+        + row('System voice', 'Reads status screens and pop-ups, with a light speaker sound. A different accent or gender from the narrator stands out best.', pick('listenSystem', p.system, 'System voice'))
+        + (p.program ? '' : row('Voice program missing', 'This build doesn’t include inkshelfs-voice.exe, so chapters can’t be read aloud yet.', ''))
+        + row('Voice download', `Phonon, ${esc(mb(p.diskBytes))}. Remove it to free the space; listening needs it downloaded again. Audio already made stays.`,
+          `<button type="button" class="btn btn--ghost btn--md" data-voice-act="remove">Remove</button>`);
+    }
+    $$('[data-voice]', box).forEach((sel) => sel.addEventListener('change', () => saveSettings({ [sel.dataset.voice]: sel.value })));
+    $$('[data-engine]', box).forEach((sel) => sel.addEventListener('change', async () => { await saveSettings({ listenEngine: sel.value }); paintVoices(); }));
+    $$('[data-voice-act]', box).forEach((b) => b.addEventListener('click', async () => {
+      const act = b.dataset.voiceAct;
+      if (act === 'download') { try { await api('DownloadVoices'); } catch (e) { toast(e.message, { tone: 'bad' }); } }
+      else if (act === 'cancel') { api('CancelVoiceDownload').catch(() => {}); }
+      else if (act === 'remove') {
+        const yes = await confirmDialog({ title: 'Remove the voice?', body: `This deletes the Phonon voice (${esc(mb(p.diskBytes))}). To listen again you’ll download it again.`, ok: 'Remove', danger: true });
+        if (!yes) return;
+        try { paintVoices(await api('RemoveVoices')); toast('Voice removed', { tone: 'ok' }); } catch (e) { toast(e.message, { tone: 'bad' }); }
+      }
+      else if (act === 'preview') {
+        const sel = $(`[data-voice="${b.dataset.for}"]`, box);
+        if (voicePreview) { voicePreview.pause(); voicePreview = null; }
+        const label = b.innerHTML;
+        b.disabled = true; b.textContent = 'Preparing…';
+        const a = new Audio('/library/_listen/preview?voice=' + encodeURIComponent(sel.value));
+        voicePreview = a;
+        a.addEventListener('playing', () => { b.textContent = 'Playing…'; });
+        a.addEventListener('ended', () => { b.disabled = false; b.innerHTML = label; });
+        a.addEventListener('error', () => { b.disabled = false; b.innerHTML = label; toast('Couldn’t play that voice. Is the voice program installed?', { tone: 'bad' }); });
+        a.play().catch(() => { b.disabled = false; b.innerHTML = label; });
+      }
+    }));
+  }
+  on('voicepack', (p) => { if (route().name === 'settings') paintVoices(p); });
+
+  // Listening audio is a cache: show its size and let it be cleared.
+  async function paintListenUse(u) {
+    const t = $('#listenUse'), h = $('#listenUseHint');
+    if (!t) return;
+    try { u = u || await api('GetListeningAudio'); } catch (e) { h.textContent = 'Listening isn’t available in this version.'; return; }
+    t.textContent = `${mb(u.bytes || 0)} of listening audio`;
+    h.textContent = u.chapters ? `${plural(u.chapters, 'chapter')} kept${u.pinned ? `, ${u.pinned} of them for offline listening` : ''}. Clearing deletes them; they’re made again when you play them.` : 'Nothing stored right now.';
+    // Per novel, largest first.
+    let box = $('#listenBooks');
+    const host = t.closest('.set-row');
+    if (!box && host) { box = document.createElement('div'); box.id = 'listenBooks'; host.after(box); }
+    if (!box) return;
+    box.innerHTML = (u.books || []).map((b) => {
+      const n = novelBySlug(b.slug);
+      return `<div class="set-row listen-book"><span class="set-row__txt"><b>${esc(n ? niceTitle(n.title) : b.slug)}</b><span>${esc(mb(b.bytes))} · ${plural(b.chapters, 'chapter')}${b.pinned ? ` · ${b.pinned} offline` : ''}</span></span>
+        <button type="button" class="btn btn--ghost btn--md" data-act="clear-book-audio" data-slug="${esc(b.slug)}">Clear</button></div>`;
+    }).join('');
+  }
+  async function clearBookAudio(slug) {
+    try { const u = await api('ClearBookAudio', slug); paintListenUse(u); toast('Audio cleared', { tone: 'ok' }); }
+    catch (e) { toast(e.message, { tone: 'bad' }); }
+  }
+  async function clearListeningAudio() {
+    try { const u = await api('ClearListeningAudio'); paintListenUse(u); toast('Listening audio cleared', { tone: 'ok' }); }
+    catch (e) { toast(e.message, { tone: 'bad' }); }
   }
 
   // ---------------------------------------------------------------- backup
@@ -2103,6 +2266,16 @@
       case 'catch-up': catchUp(); break;
       case 'epub': exportEpub(slug); break;
       case 'book-menu': e.preventDefault(); bookMenu(t, slug); break;
+      case 'pronunciation': openPronunciation(t.dataset.slug); break;
+      case 'cast': openCast(t.dataset.slug); break;
+      case 'offline': openOffline(t.dataset.slug); break;
+      case 'clear-book-audio': clearBookAudio(t.dataset.slug); break;
+      case 'ls-toggle': {
+        const ns = state.nowListening;
+        if (ns && ns.active && window.NovelBridge) { if (ns.want) window.NovelBridge.listenPause(); else window.NovelBridge.listenPlay(); }
+        break;
+      }
+      case 'ls-hide': store.set('na-ls-hide', t.dataset.at); paintListenStrip(); break;
       case 'novel-menu': novelMenu(t); break;
       case 'open-source': e.preventDefault(); if (state.novel && state.novel.url) openExternal(state.novel.url); break;
       case 'synopsis': state.synopsisOpen = !state.synopsisOpen; $('#synopsis').classList.toggle('is-open', state.synopsisOpen); t.textContent = state.synopsisOpen ? 'Less' : 'More'; break;
@@ -2111,6 +2284,7 @@
       case 'del-images': deleteImages(); break;
       case 'del-range': deleteRange(); break;
       case 'open-library': api('OpenLibraryFolder').catch(() => {}); break;
+      case 'clear-audio': clearListeningAudio(); break;
       case 'backup': backup(); break;
       case 'restore': restore(); break;
       case 'shortcuts': shortcuts(); break;
@@ -2262,6 +2436,7 @@
     if (route().name === 'library') await Promise.race([activity, sleep(400)]);
     render();
     try { const p = await api('Platform'); if (p) state.platform = p; } catch (e) {}
+    try { state.canListen = state.platform === 'desktop' || !!(await api('GetVoices')); } catch (e) { state.canListen = false; }
     document.documentElement.dataset.platform = state.platform;
     await Promise.all([activity, loadLibrary()]);
     if (route().name === 'library') { const u = $('#novelUrl'); if (state.intake.phase === 'idle' && !(u && (u.value || document.activeElement === u))) renderIntake(); }
@@ -2269,4 +2444,186 @@
   }
   window.addEventListener('focus', () => { if (route().name === 'library') loadLibrary(); });
   start();
+})();
+
+// ---------------------------------------------------------------- pronunciation
+// How names are said when listening, per novel: the novel's own list, and
+// names the detector thinks need a check. Play speaks the respelling in the
+// narrator's voice; saving re-renders only chapters that contain the name.
+(function () {
+  const NA = window.NA;
+  if (!NA) return;
+  let sayAudio = null;
+  function play(text, btn) {
+    if (!text) return;
+    if (sayAudio) sayAudio.pause();
+    const a = new Audio('/library/_listen/say?text=' + encodeURIComponent(text));
+    sayAudio = a;
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    const done = () => { btn.disabled = false; btn.innerHTML = label; };
+    a.addEventListener('ended', done);
+    a.addEventListener('error', () => { done(); NA.toast('Couldn’t play it. Is the voice downloaded?', { tone: 'bad' }); });
+    a.play().catch(done);
+  }
+  window.openPronunciation = async function (slug) {
+    const { esc, api, toast, openOverlay, icon, num, novelBySlug } = Object.assign({}, NA, { novelBySlug: (s) => NA.state.novels.find((n) => n.slug === s) });
+    const n = novelBySlug(slug);
+    const dlg = openOverlay(`<div class="dialog pron" role="dialog" aria-modal="true" aria-labelledby="prT">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h2 id="prT">How names are said</h2><button type="button" class="icon-btn icon-btn--sm" data-act="close-overlay" aria-label="Close">${icon('x', 16)}</button></div>
+      <p class="muted" style="font-size:13px;margin:-4px 0 0">Spell a name the way it sounds (“Xiao” → “Shyow”). It’s used in ${esc(n ? NA.niceTitle(n.title) : 'this novel')}; chapters with that name are made again.</p>
+      <form class="pron__add"><input class="input" name="term" placeholder="Name as written" aria-label="Name as written" autocomplete="off">
+        <input class="input" name="say" placeholder="Say it like" aria-label="Say it like" autocomplete="off">
+        <button type="button" class="btn btn--md" data-pr="play-add">${icon('play', 14)} Play</button><button type="submit" class="btn btn--primary btn--md">Add</button></form>
+      <div class="pron__lists" aria-live="polite"><p class="muted">${NA.spinner ? NA.spinner(16) : ''} Looking through the chapters…</p></div>
+      <div class="dialog__foot">${n && n.lastRead ? `<a class="btn btn--link" href="/library/${encodeURIComponent(slug)}/${n.lastRead}?spoken=1">See chapter ${num(n.lastRead)} as spoken</a>` : ''}<span class="spacer" style="flex:1"></span><button type="button" class="btn btn--primary" data-act="close-overlay">Done</button></div></div>`, { label: 'How names are said' });
+    const lists = dlg.querySelector('.pron__lists');
+    const row = (term, say, extra, kind) => `<div class="pron__row" data-term="${esc(term)}">
+        <b title="${esc(term)}">${esc(term)}</b>${extra ? `<span class="muted">${esc(extra)}</span>` : '<span></span>'}
+        <input class="input" value="${esc(say || '')}" placeholder="Say it like" aria-label="How to say ${esc(term)}">
+        <button type="button" class="btn btn--ghost btn--md" data-pr="play" aria-label="Play ${esc(term)}">${icon('play', 14)}</button>
+        <button type="button" class="btn btn--md" data-pr="${kind}">${kind === 'remove' ? 'Remove' : 'Save'}</button></div>`;
+    const paint = (p) => {
+      const mine = p.entries || [];
+      const review = (p.review || []).filter((c) => !mine.some((e) => e.term.toLowerCase() === c.term.toLowerCase()));
+      lists.innerHTML = (mine.length ? `<h3>Your list</h3>${mine.map((e) => row(e.term, e.respell, '', 'remove')).join('')}` : '')
+        + (review.length ? `<h3>Names to check</h3><p class="muted" style="font-size:13px;margin:0 0 6px">Found in the chapters. Play to hear how the narrator says it now; fix it if it’s wrong.</p>${review.map((c) => row(c.term, c.respell, `${num(c.count)}×`, 'save')).join('')}` : '')
+        + (!mine.length && !review.length ? '<p class="muted">No names to check. Add one above if the narrator says something wrong.</p>' : '');
+    };
+    const save = async (term, say) => {
+      try { const p = await api('SavePronunciation', slug, term, say); toast(say ? `“${term}” saved` : `“${term}” removed`, { tone: 'ok' }); return p; }
+      catch (err) { toast(err.message, { tone: 'bad' }); return null; }
+    };
+    let current = { entries: [], review: [] };
+    try { current = await api('GetPronunciations', slug); paint(current); } catch (err) { lists.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+    dlg.querySelector('.pron__add').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target, term = f.term.value.trim(), say = f.say.value.trim();
+      if (!term || !say) { toast('Type the name and how to say it.'); return; }
+      const p = await save(term, say);
+      if (p) { current.entries = p.entries; paint(current); f.reset(); }
+    });
+    dlg.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-pr]');
+      if (!b) return;
+      if (b.dataset.pr === 'play-add') { const f = dlg.querySelector('.pron__add'); play(f.say.value.trim() || f.term.value.trim(), b); return; }
+      const r = b.closest('.pron__row');
+      const term = r.dataset.term, input = r.querySelector('input');
+      if (b.dataset.pr === 'play') { play(input.value.trim() || term, b); return; }
+      const say = b.dataset.pr === 'remove' && !input.value.trim() ? '' : (b.dataset.pr === 'remove' ? '' : input.value.trim());
+      if (b.dataset.pr === 'save' && !say) { toast('Type how to say it first.'); return; }
+      const p = await save(term, say);
+      if (p) { current.entries = p.entries; paint(current); }
+    });
+    dlg.addEventListener('change', async (e) => {
+      // Editing a saved entry saves it when the field is left.
+      const r = e.target.closest('.pron__row');
+      if (!r || r.querySelector('[data-pr="remove"]') === null || !e.target.value.trim()) return;
+      const p = await save(r.dataset.term, e.target.value.trim());
+      if (p) current.entries = p.entries;
+    });
+  };
+})();
+
+// ---------------------------------------------------------------- cast
+// Voices for a novel's characters (full cast): who speaks, how often, and
+// a voice each, picked automatically or chosen. Play reads one of their
+// own lines in that voice.
+(function () {
+  const NA = window.NA;
+  if (!NA) return;
+  let audio = null;
+  window.openCast = async function (slug) {
+    const { esc, api, toast, openOverlay, icon, num } = NA;
+    const n = NA.state.novels.find((x) => x.slug === slug);
+    const dlg = openOverlay(`<div class="dialog pron cast" role="dialog" aria-modal="true" aria-labelledby="caT">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h2 id="caT">Cast</h2><button type="button" class="icon-btn icon-btn--sm" data-act="close-overlay" aria-label="Close">${icon('x', 16)}</button></div>
+      <p class="muted cast__mode" style="font-size:13px;margin:-4px 0 0"></p>
+      <div class="pron__lists" aria-live="polite"><p class="muted">Finding who speaks in ${esc(n ? NA.niceTitle(n.title) : 'this novel')}…</p></div>
+      <div class="dialog__foot"><span class="spacer" style="flex:1"></span><button type="button" class="btn btn--primary" data-act="close-overlay">Done</button></div></div>`, { label: 'Cast' });
+    const lists = dlg.querySelector('.pron__lists');
+    let cast;
+    const voiceOptions = (cur, auto) => {
+      const groups = {};
+      cast.voices.forEach((v) => { (groups[v.group] = groups[v.group] || []).push(v); });
+      return `<option value="" ${!cur ? 'selected' : ''}>Auto (${esc(auto || 'narrator')})</option>` + Object.keys(groups).map((g) => `<optgroup label="${esc(g)}">${groups[g].map((v) => `<option value="${esc(v.name)}" ${v.name === cur ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</optgroup>`).join('');
+    };
+    const gender = (g) => (g === 'f' ? 'she' : g === 'm' ? 'he' : '');
+    const paint = () => {
+      const mode = dlg.querySelector('.cast__mode');
+      mode.textContent = !cast.usable ? 'Character voices need the Phonon voice (Settings → Listening).'
+        : cast.mode === 'full' ? 'Full cast is on: characters speak in these voices. Changing one makes again only the chapters where they speak.'
+        : 'These voices are used when Settings → Listening → Who speaks is Full cast.';
+      lists.innerHTML = cast.characters.length ? cast.characters.map((c) => `<div class="pron__row" data-key="${esc(c.key)}" data-sample="${esc(c.sample || '')}">
+          <b title="${esc(c.name)}">${esc(c.name)}</b><span class="muted">${num(c.lines)} line${c.lines === 1 ? '' : 's'}${gender(c.gender) ? ' · ' + gender(c.gender) : ''}</span>
+          <select class="select" aria-label="Voice for ${esc(c.name)}" ${cast.usable ? '' : 'disabled'}>${voiceOptions(c.voice, c.auto)}</select>
+          <button type="button" class="btn btn--ghost btn--md" data-ca="play" aria-label="Play ${esc(c.name)}" ${cast.usable ? '' : 'disabled'}>${icon('play', 14)}</button><span></span></div>`).join('')
+        : '<p class="muted">No speakers found yet: lines are given to a character when the text says who speaks ("…," said Alex).</p>';
+    };
+    try { cast = await api('GetCast', slug); paint(); } catch (err) { lists.innerHTML = `<p class="muted">${esc(err.message)}</p>`; return; }
+    dlg.addEventListener('change', async (e) => {
+      const r = e.target.closest('.pron__row');
+      if (!r || e.target.tagName !== 'SELECT') return;
+      try { cast = await api('SaveCast', slug, r.dataset.key, e.target.value); paint(); toast('Voice saved', { tone: 'ok' }); }
+      catch (err) { toast(err.message, { tone: 'bad' }); }
+    });
+    dlg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ca="play"]');
+      if (!b) return;
+      const r = b.closest('.pron__row');
+      const c = cast.characters.find((x) => x.key === r.dataset.key);
+      const voice = r.querySelector('select').value || (c && c.auto) || '';
+      const text = r.dataset.sample || ((c && c.name) ? `I am ${c.name}.` : 'Hello.');
+      if (audio) audio.pause();
+      audio = new Audio('/library/_listen/say?text=' + encodeURIComponent(text) + '&voice=' + encodeURIComponent(voice));
+      b.disabled = true;
+      const done = () => { b.disabled = false; };
+      audio.addEventListener('ended', done);
+      audio.addEventListener('error', () => { done(); toast('Couldn’t play that voice.', { tone: 'bad' }); });
+      audio.play().catch(done);
+    });
+  };
+})();
+
+// ---------------------------------------------------------------- offline
+// Prepare a novel's next chapters for listening without making them on the
+// spot (a flight, a phone that only just keeps up). They're kept outside
+// the normal audio limit until heard or removed.
+(function () {
+  const NA = window.NA;
+  if (!NA) return;
+  let timer = 0;
+  window.openOffline = async function (slug) {
+    const { esc, api, toast, openOverlay, icon, mb, plural } = NA;
+    const dlg = openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ofT">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h2 id="ofT">Listen offline</h2><button type="button" class="icon-btn icon-btn--sm" data-act="close-overlay" aria-label="Close">${icon('x', 16)}</button></div>
+      <p class="muted" style="font-size:13px;margin:-4px 0 0">Makes the next chapters now, so they play straight away and at any speed. They’re kept until you’ve heard them or remove them.</p>
+      <div class="offline__body" aria-live="polite"><p class="muted">Checking…</p></div>
+      <div class="dialog__foot"><span class="spacer" style="flex:1"></span><button type="button" class="btn btn--primary" data-act="close-overlay">Done</button></div></div>`,
+      { label: 'Listen offline', onClose: () => clearTimeout(timer) });
+    const body = dlg.querySelector('.offline__body');
+    const paint = (o) => {
+      const busy = o.queued.length > 0;
+      const pct = busy ? o.ready / (o.ready + o.queued.length) : 1;
+      body.innerHTML = `${o.ready || busy ? `<div class="set-row"><span class="set-row__txt"><b>${plural(o.ready, 'chapter')} ready${o.ready ? ` · ${esc(mb(o.readyBytes))}` : ''}</b>
+          <span>${busy ? `Preparing ${plural(o.queued.length, 'more chapter')}${o.rendering ? ` (now chapter ${o.rendering})` : ''}… it carries on in the background.` : 'Ready to listen without waiting.'}</span>
+          ${busy ? `<span class="bar" style="width:min(320px,100%);margin-top:6px"><i style="--p:${pct}"></i></span>` : ''}</span>
+          <button type="button" class="btn btn--ghost btn--md" data-of="remove">${busy ? 'Stop' : 'Remove'}</button></div>` : ''}
+        <h3 style="font-size:13px;font-weight:600;color:var(--muted);margin:12px 0 6px">Prepare from chapter ${o.from}</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${o.estimates.map((n, i) => `<button type="button" class="btn btn--md" data-of="prep" data-n="${n}">Next ${n} · ~${esc(mb(o.estBytes[i]))}</button>`).join('') || '<span class="muted">No chapters to prepare.</span>'}</div>
+        <p class="muted" style="font-size:12px;margin-top:10px">Offline audio uses ${esc(mb(o.usedBytes))} of ${esc(mb(o.budgetBytes))}.</p>`;
+      clearTimeout(timer);
+      if (busy && document.body.contains(dlg)) timer = setTimeout(refresh, 2500);
+    };
+    const refresh = async () => { try { paint(await api('GetOffline', slug)); } catch (e) { body.innerHTML = `<p class="muted">${esc(e.message)}</p>`; } };
+    await refresh();
+    dlg.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-of]');
+      if (!b) return;
+      try {
+        if (b.dataset.of === 'prep') { paint(await api('PrepareOffline', slug, Number(b.dataset.n))); toast('Preparing chapters for offline listening', { tone: 'ok' }); }
+        else { paint(await api('RemoveOffline', slug)); toast('Offline audio released', { tone: 'ok' }); }
+      } catch (err) { toast(err.message, { tone: 'bad' }); }
+    });
+  };
 })();

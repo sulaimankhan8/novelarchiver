@@ -1,6 +1,7 @@
 package service
 
 import (
+	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
@@ -121,4 +122,32 @@ func TestQueueDedupAndRemove(t *testing.T) {
 	if a := svc.GetActivity(); len(a.Queue) != 0 || a.Current == nil {
 		t.Fatalf("activity = %+v", a)
 	}
+}
+
+// Listen-mode audio is a cache: a backup must not carry it.
+func TestBackupSkipsAudio(t *testing.T) {
+	src := newTestService(t)
+	addBook(t, src.store, "alpha", "https://example.com/alpha", 1, 1)
+	ad := src.store.AudioDir("alpha")
+	if err := os.MkdirAll(filepath.Join(ad, "0001"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	noise := make([]byte, 1<<20) // random, so it can't compress and the size check means something
+	rand.New(rand.NewSource(1)).Read(noise)
+	if err := os.WriteFile(filepath.Join(ad, "0001", "block_000.wav"), noise, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	zip := filepath.Join(t.TempDir(), "backup.zip")
+	if _, err := src.Backup(zip); err != nil {
+		t.Fatal(err)
+	}
+	info, err := src.InspectBackup(zip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := os.Stat(zip)
+	if st.Size() > 100<<10 {
+		t.Errorf("backup is %d bytes: the 1 MB audio block was included", st.Size())
+	}
+	_ = info
 }

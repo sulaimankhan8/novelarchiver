@@ -18,6 +18,10 @@ export function CancelTask() {
   return window['go']['main']['App']['CancelTask']();
 }
 
+export function CancelVoiceDownload() {
+  return window['go']['main']['App']['CancelVoiceDownload']();
+}
+
 export function CatchUp() {
   return window['go']['main']['App']['CatchUp']();
 }
@@ -28,6 +32,14 @@ export function ChooseBackup() {
 
 export function CleanNovel(arg1) {
   return window['go']['main']['App']['CleanNovel'](arg1);
+}
+
+export function ClearBookAudio(arg1) {
+  return window['go']['main']['App']['ClearBookAudio'](arg1);
+}
+
+export function ClearListeningAudio() {
+  return window['go']['main']['App']['ClearListeningAudio']();
 }
 
 export function CountChapters(arg1) {
@@ -50,12 +62,24 @@ export function DiscoverNovel(arg1) {
   return window['go']['main']['App']['DiscoverNovel'](arg1);
 }
 
+export function DownloadVoices() {
+  return window['go']['main']['App']['DownloadVoices']();
+}
+
 export function ExportEPUB(arg1) {
   return window['go']['main']['App']['ExportEPUB'](arg1);
 }
 
 export function GetActivity() {
   return window['go']['main']['App']['GetActivity']();
+}
+
+export function GetCast(arg1) {
+  return window['go']['main']['App']['GetCast'](arg1);
+}
+
+export function GetListeningAudio() {
+  return window['go']['main']['App']['GetListeningAudio']();
 }
 
 export function GetNovel(arg1) {
@@ -66,12 +90,24 @@ export function GetNovels() {
   return window['go']['main']['App']['GetNovels']();
 }
 
+export function GetOffline(arg1) {
+  return window['go']['main']['App']['GetOffline'](arg1);
+}
+
+export function GetPronunciations(arg1) {
+  return window['go']['main']['App']['GetPronunciations'](arg1);
+}
+
 export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
 }
 
 export function GetSystemStats() {
   return window['go']['main']['App']['GetSystemStats']();
+}
+
+export function GetVoices() {
+  return window['go']['main']['App']['GetVoices']();
 }
 
 export function Notify(arg1, arg2) {
@@ -98,12 +134,24 @@ export function Platform() {
   return window['go']['main']['App']['Platform']();
 }
 
+export function PrepareOffline(arg1, arg2) {
+  return window['go']['main']['App']['PrepareOffline'](arg1, arg2);
+}
+
 export function RedownloadNovel(arg1) {
   return window['go']['main']['App']['RedownloadNovel'](arg1);
 }
 
+export function RemoveOffline(arg1) {
+  return window['go']['main']['App']['RemoveOffline'](arg1);
+}
+
 export function RemoveQueued(arg1) {
   return window['go']['main']['App']['RemoveQueued'](arg1);
+}
+
+export function RemoveVoices() {
+  return window['go']['main']['App']['RemoveVoices']();
 }
 
 export function RestoreBackup(arg1) {
@@ -116,6 +164,14 @@ export function RetryMissing(arg1) {
 
 export function RetryNovel(arg1) {
   return window['go']['main']['App']['RetryNovel'](arg1);
+}
+
+export function SaveCast(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SaveCast'](arg1, arg2, arg3);
+}
+
+export function SavePronunciation(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SavePronunciation'](arg1, arg2, arg3);
 }
 
 export function SaveSettings(arg1) {

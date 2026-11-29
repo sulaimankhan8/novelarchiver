@@ -1,0 +1,33 @@
+{
+    "id":  "voicehost-win-x64",
+    "name":  "InkShelfs voice program (Windows x64)",
+    "version":  "voice-1",
+    "license":  "MIT OR Apache-2.0 (xn-ptts); InkShelfs",
+    "source":  "github.com/sulaimankhan8/scrapingNovelsCauseUnemployed release voice-1, built by build_voice.ps1 from xn-ptts 45432e0",
+    "files":  [
+                  {
+                      "path":  "inkshelfs-voice.exe",
+                      "url":  "https://github.com/sulaimankhan8/scrapingNovelsCauseUnemployed/releases/download/voice-1/inkshelfs-voice.exe",
+                      "size":  3036672,
+                      "sha256":  "2387404e6e5653cde963d8f8d9cdf0e6c925ce077057ca14a8a880a04ab0eabd"
+                  },
+                  {
+                      "path":  "ptts_ffi.dll",
+                      "url":  "https://github.com/sulaimankhan8/scrapingNovelsCauseUnemployed/releases/download/voice-1/ptts_ffi.dll",
+                      "size":  17072733,
+                      "sha256":  "c2e323dc6d8f3dcb37f9734cbde3f582de9908c3a16700882d7e3e87f3454a31"
+                  },
+                  {
+                      "path":  "ptts-LICENSE-MIT.txt",
+                      "url":  "https://github.com/sulaimankhan8/scrapingNovelsCauseUnemployed/releases/download/voice-1/ptts-LICENSE-MIT.txt",
+                      "size":  1046,
+                      "sha256":  "36516aefdc84c5d5a1e7485425913a22dbda69eb1930c5e84d6ae4972b5194b9"
+                  },
+                  {
+                      "path":  "ptts-LICENSE-APACHE.txt",
+                      "url":  "https://github.com/sulaimankhan8/scrapingNovelsCauseUnemployed/releases/download/voice-1/ptts-LICENSE-APACHE.txt",
+                      "size":  11558,
+                      "sha256":  "1eb85fc97224598dad1852b5d6483bbcf0aa8608790dcc657a5a2a761ae9c8c6"
+                  }
+              ]
+}

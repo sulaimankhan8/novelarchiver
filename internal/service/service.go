@@ -227,6 +227,8 @@ type NovelItem struct {
 	RevisedCnt int       `json:"revisedCount"`
 	LastRead   int       `json:"lastRead"`
 	LastReadAt time.Time `json:"lastReadAt"`
+	// ListenedAt is when listen mode last played this book (zero: never).
+	ListenedAt time.Time `json:"listenedAt,omitempty"`
 	AddedAt    time.Time `json:"addedAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 	CheckedAt  time.Time `json:"checkedAt"`
@@ -262,7 +264,7 @@ func (a *Service) item(b *library.Book) NovelItem {
 		HasIndex: ok > 0, CatalogURL: "/library/" + b.Slug + "/",
 		SizeBytes: size, SizeMb: fmt.Sprintf("%.1f MB", float64(size)/(1<<20)),
 		Status: b.Status, PendingCnt: pending, RemovedCnt: removed, RevisedCnt: revised,
-		LastRead: r.Chapter, LastReadAt: r.At, AddedAt: b.AddedAt, UpdatedAt: b.UpdatedAt, CheckedAt: b.CheckedAt,
+		LastRead: r.Chapter, LastReadAt: r.At, ListenedAt: r.ListenedAt, AddedAt: b.AddedAt, UpdatedAt: b.UpdatedAt, CheckedAt: b.CheckedAt,
 		CrawlMode: b.TOCMode == "crawl",
 	}
 	if b.Translating() && (it.UntranslatedCount > 0 || it.TitleUntranslated) {

@@ -13,6 +13,7 @@ import (
 
 	"novelarchiver/internal/browser"
 	"novelarchiver/internal/library"
+	"novelarchiver/internal/listen"
 	"novelarchiver/internal/service"
 )
 
@@ -20,9 +21,10 @@ import (
 // in internal/service, shared with the Android app; this adds the Wails
 // event bus, the WebView2 site browser and desktop-only helpers.
 type App struct {
-	svc   *service.Service
-	manga *MangaApp
-	ctx   context.Context
+	svc    *service.Service
+	manga  *MangaApp
+	ctx    context.Context
+	listen *listen.Service // nil when the library couldn't be opened
 }
 
 // NewApp opens the library in %AppData% and attaches the site browser.
@@ -114,7 +116,9 @@ func (a *App) SearchNovels(query, stage string) (*service.SearchResult, error) {
 }
 
 // CountChapters reads one search result's full chapter list.
-func (a *App) CountChapters(url string) (*service.ChapterCount, error) { return a.svc.CountChapters(url) }
+func (a *App) CountChapters(url string) (*service.ChapterCount, error) {
+	return a.svc.CountChapters(url)
+}
 
 // ExportEPUB asks where to save, then writes the novel as an EPUB.
 // Returns nil (no error) if the user cancels the dialog.
@@ -143,14 +147,146 @@ func (a *App) ExportEPUB(slug string) (*service.ExportResult, error) {
 func (a *App) GetActivity() *service.Activity { return a.svc.GetActivity() }
 func (a *App) GetSettings() service.Settings  { return a.svc.GetSettings() }
 func (a *App) SaveSettings(s service.Settings) (service.Settings, error) {
-	return a.svc.SaveSettings(s)
+	saved, err := a.svc.SaveSettings(s)
+	if err == nil {
+		a.applyListenSettings(saved)
+	}
+	return saved, err
+}
+
+// ---- Listen mode: the audio cache ----
+
+func (a *App) applyListenSettings(s service.Settings) {
+	if a.listen != nil {
+		ch, bytes := s.ListenLimits()
+		a.listen.SetLimits(listen.Limits{Chapters: ch, Bytes: bytes})
+		a.listen.SetRoles(listen.Roles{Narrator: s.ListenNarrator, System: s.ListenSystem})
+		a.listen.SetPauses(listen.PauseFactor(s.ListenPauses))
+		a.listen.SetPolicy(listen.Policy{Boxes: s.ListenBoxes, Notes: s.ListenNotes, Chime: s.ListenChime})
+		a.listen.SetCastMode(s.ListenCast)
+		a.listen.SetSystemSound(s.ListenSound)
+	}
+}
+
+// GetVoices reports the voice pack (downloaded or not) and its voices.
+func (a *App) GetVoices() (listen.PackStatus, error) {
+	if a.listen == nil {
+		return listen.PackStatus{}, errors.New("listening isn't available")
+	}
+	return a.listen.PackStatus(), nil
+}
+
+// DownloadVoices starts downloading the voice; progress arrives as
+// "voicepack" events.
+func (a *App) DownloadVoices() error {
+	if a.listen == nil {
+		return errors.New("listening isn't available")
+	}
+	a.listen.DownloadPack()
+	return nil
+}
+
+// CancelVoiceDownload stops the download (it resumes next time).
+func (a *App) CancelVoiceDownload() {
+	if a.listen != nil {
+		a.listen.CancelPackDownload()
+	}
+}
+
+// GetPronunciations lists a novel's pronunciation entries and names to review.
+func (a *App) GetPronunciations(slug string) (listen.Pronunciations, error) {
+	if a.listen == nil {
+		return listen.Pronunciations{}, errors.New("listening isn't available")
+	}
+	return a.listen.GetPronunciations(slug)
+}
+
+// SavePronunciation sets how a term is said in a novel ("" respelling removes it).
+func (a *App) SavePronunciation(slug, term, respell string) (listen.Pronunciations, error) {
+	if a.listen == nil {
+		return listen.Pronunciations{}, errors.New("listening isn't available")
+	}
+	return a.listen.SavePronunciation(slug, term, respell)
+}
+
+// GetOffline reports a novel's chapters prepared for offline listening.
+func (a *App) GetOffline(slug string) (listen.OfflineStatus, error) {
+	if a.listen == nil {
+		return listen.OfflineStatus{}, errors.New("listening isn't available")
+	}
+	return a.listen.OfflineStatus(slug)
+}
+
+// PrepareOffline queues the next chapters of a novel for offline listening.
+func (a *App) PrepareOffline(slug string, count int) (listen.OfflineStatus, error) {
+	if a.listen == nil {
+		return listen.OfflineStatus{}, errors.New("listening isn't available")
+	}
+	return a.listen.PrepareOffline(slug, count)
+}
+
+// RemoveOffline releases a novel's offline chapters to the normal cache.
+func (a *App) RemoveOffline(slug string) (listen.OfflineStatus, error) {
+	if a.listen == nil {
+		return listen.OfflineStatus{}, errors.New("listening isn't available")
+	}
+	return a.listen.RemoveOffline(slug)
+}
+
+// ClearBookAudio deletes one novel's listening audio.
+func (a *App) ClearBookAudio(slug string) (listen.Usage, error) {
+	if a.listen == nil {
+		return listen.Usage{}, errors.New("listening isn't available")
+	}
+	return a.listen.ClearBookAudio(slug), nil
+}
+
+// GetCast lists who speaks in a novel and the voices they can have.
+func (a *App) GetCast(slug string) (listen.Cast, error) {
+	if a.listen == nil {
+		return listen.Cast{}, errors.New("listening isn't available")
+	}
+	return a.listen.GetCast(slug)
+}
+
+// SaveCast gives a character a voice ("" = automatic).
+func (a *App) SaveCast(slug, key, voice string) (listen.Cast, error) {
+	if a.listen == nil {
+		return listen.Cast{}, errors.New("listening isn't available")
+	}
+	return a.listen.SaveCast(slug, key, voice)
+}
+
+// RemoveVoices deletes the downloaded voice and voice program.
+func (a *App) RemoveVoices() (listen.PackStatus, error) {
+	if a.listen == nil {
+		return listen.PackStatus{}, errors.New("listening isn't available")
+	}
+	err := a.listen.RemoveVoices()
+	return a.listen.PackStatus(), err
+}
+
+// GetListeningAudio reports how much rendered audio is kept.
+func (a *App) GetListeningAudio() (listen.Usage, error) {
+	if a.listen == nil {
+		return listen.Usage{}, errors.New("listening isn't available")
+	}
+	return a.listen.Usage(), nil
+}
+
+// ClearListeningAudio deletes stored audio (it renders again when played).
+func (a *App) ClearListeningAudio() (listen.Usage, error) {
+	if a.listen == nil {
+		return listen.Usage{}, errors.New("listening isn't available")
+	}
+	return a.listen.ClearAudio(), nil
 }
 func (a *App) UpdateNovel(slug string) (map[string]any, error)  { return a.svc.UpdateNovel(slug) }
 func (a *App) RetryMissing(slug string) (map[string]any, error) { return a.svc.RetryMissing(slug) }
 
 // TranslateNovel translates a foreign novel's saved chapters now.
 func (a *App) TranslateNovel(slug string) (map[string]any, error) { return a.svc.TranslateNovel(slug) }
-func (a *App) CatchUp() (map[string]any, error)                 { return a.svc.CatchUp() }
+func (a *App) CatchUp() (map[string]any, error)                   { return a.svc.CatchUp() }
 func (a *App) RedownloadNovel(slug string) (map[string]any, error) {
 	return a.svc.RedownloadNovel(slug)
 }

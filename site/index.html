@@ -129,6 +129,18 @@ p{margin:0}
 .meta{margin-top:16px;font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
 .meta .v{display:inline-flex;align-items:center;gap:7px;color:var(--ink-2);font-weight:500}
 .meta .v i{width:7px;height:7px;border-radius:4px;background:var(--ok)}
+.beta{margin-top:10px;font-size:14px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center}
+.beta a{color:var(--ink-2)}
+.tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);background:var(--accent-soft);border-radius:6px;padding:2px 7px}
+.versions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(21rem,100%),1fr));gap:20px}
+.versions .card{display:flex;flex-direction:column;gap:14px}
+.versions h3{justify-content:space-between;flex-wrap:wrap}
+.versions h3 span{font-size:15px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+.versions p{color:var(--ink-2)}
+.versions ul{margin:0;padding-left:1.1em;color:var(--ink-2);display:grid;gap:6px}
+.versions .cta{margin-top:auto}
+.versions .cta .btn{flex:1 1 12rem}
+.versions .card.testing{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 
 /* device frames */
 .stage{position:relative;padding:0 0 40px 0}
@@ -294,6 +306,7 @@ footer a{display:inline-block;padding:12px 0}
       <a class="l" href="#manga">Manga</a>
       <a class="l" href="#sites">Sites</a>
       <a class="l" href="#authors">Supporting creators</a>
+      <a class="l" href="#versions">Stable or Testing</a>
       <a class="l" href="#install">Installing</a>
       <a class="l" href="#faq">FAQ</a>
     </nav>
@@ -304,6 +317,7 @@ footer a{display:inline-block;padding:12px 0}
         <a href="#manga">Manga</a>
         <a href="#sites">Sites</a>
         <a href="#authors">Supporting creators</a>
+        <a href="#versions">Stable or Testing</a>
         <a href="#install">Installing</a>
         <a href="#faq">FAQ</a>
       </nav>
@@ -323,6 +337,7 @@ footer a{display:inline-block;padding:12px 0}
         <a class="btn dl" data-os="Android" href="https://github.com/sulaimankhan8/novelarchiver/releases/latest/download/InkShelfs-android-test.apk"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.6 9.5 19.4 6.4a.4.4 0 1 0-.7-.4l-1.8 3.2A10.8 10.8 0 0 0 12 8.2c-1.8 0-3.5.4-4.9 1L5.3 6a.4.4 0 1 0-.7.4l1.8 3.1A9.5 9.5 0 0 0 1.5 17h21a9.5 9.5 0 0 0-4.9-7.5zM7 14.4a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm10 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>Android <small>.apk</small></a>
       </div>
       <p class="meta"><span class="v"><i aria-hidden="true"></i>Version 3.2.1</span><span>Free and open source</span><a class="whatsnew" href="#new"><b>New</b> Search by title, Chinese and Japanese novels</a><a href="#install">First install? Read this</a></p>
+      <p class="beta"><span class="tag">Testing</span><span>Listen mode, early: 3.3.0 beta 1 for</span><a class="dl" data-os="Windows" href="https://github.com/sulaimankhan8/novelarchiver/releases/download/v3.3.0-beta.1/InkShelfs-testing.exe">Windows</a><a class="dl" data-os="Android" href="https://github.com/sulaimankhan8/novelarchiver/releases/download/v3.3.0-beta.1/InkShelfs-testing.apk">Android</a><a href="#versions">Stable or Testing?</a></p>
     </div>
     <div class="stage">
       <div class="win">
@@ -421,6 +436,33 @@ footer a{display:inline-block;padding:12px 0}
   </div>
 </section>
 
+<section id="versions">
+  <div class="wrap">
+    <div class="head"><h2>Stable or Testing</h2><p>Stable is the version most people should use. Testing gets new features first, before they’re finished, so you can try them early and tell us what breaks.</p></div>
+    <div class="versions">
+      <div class="card">
+        <h3>Stable <span>3.2.1</span></h3>
+        <p>Tried by many people and fixed where it went wrong. Choose this if you just want to read.</p>
+        <ul><li>Novels and manga from 29 sites, saved for offline reading</li><li>Search by title across every site</li><li>Chinese and Japanese novels, translated as they download</li></ul>
+        <div class="cta">
+          <a class="btn primary dl" data-os="Windows" href="https://github.com/sulaimankhan8/novelarchiver/releases/latest/download/InkShelfs.exe"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.5 10 4.5v7H3zm0 13 7 1v-7H3zM11 4.4 21 3v8.5H11zm0 15.2L21 21v-8.5H11z"/></svg>Windows <small>.exe</small></a>
+          <a class="btn dl" data-os="Android" href="https://github.com/sulaimankhan8/novelarchiver/releases/latest/download/InkShelfs-android-test.apk"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.6 9.5 19.4 6.4a.4.4 0 1 0-.7-.4l-1.8 3.2A10.8 10.8 0 0 0 12 8.2c-1.8 0-3.5.4-4.9 1L5.3 6a.4.4 0 1 0-.7.4l1.8 3.1A9.5 9.5 0 0 0 1.5 17h21a9.5 9.5 0 0 0-4.9-7.5zM7 14.4a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm10 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>Android <small>.apk</small></a>
+        </div>
+      </div>
+      <div class="card testing">
+        <h3><span class="tag">Testing</span> <span>3.3.0 beta 1</span></h3>
+        <p>Everything in Stable, plus <b>listen mode</b>: saved chapters read aloud by a natural-sounding voice, one chapter after another. It’s new, so expect rough edges.</p>
+        <ul><li>Keeps playing with the screen off, with lock-screen and earbud controls</li><li>Game-style “System” boxes in their own voice, or shortened or skipped</li><li>Character voices (early): men and women read in different voices</li><li>Fix how a name is said, and prepare chapters to listen to offline</li></ul>
+        <div class="cta">
+          <a class="btn dl" data-os="Windows" href="https://github.com/sulaimankhan8/novelarchiver/releases/download/v3.3.0-beta.1/InkShelfs-testing.exe"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M3 5.5 10 4.5v7H3zm0 13 7 1v-7H3zM11 4.4 21 3v8.5H11zm0 15.2L21 21v-8.5H11z"/></svg>Windows <small>.exe</small></a>
+          <a class="btn dl" data-os="Android" href="https://github.com/sulaimankhan8/novelarchiver/releases/download/v3.3.0-beta.1/InkShelfs-testing.apk"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.6 9.5 19.4 6.4a.4.4 0 1 0-.7-.4l-1.8 3.2A10.8 10.8 0 0 0 12 8.2c-1.8 0-3.5.4-4.9 1L5.3 6a.4.4 0 1 0-.7.4l1.8 3.1A9.5 9.5 0 0 0 1.5 17h21a9.5 9.5 0 0 0-4.9-7.5zM7 14.4a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm10 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z"/></svg>Android <small>.apk</small></a>
+        </div>
+      </div>
+    </div>
+    <p class="note muted">Both versions use the same library. The voice downloads once, the first time you listen. On Android, Testing installs over Stable; to go back, back up your library first (Settings → Back up), then uninstall and install Stable. <a href="https://github.com/sulaimankhan8/novelarchiver/releases/tag/v3.3.0-beta.1">Testing release notes</a></p>
+  </div>
+</section>
+
 <section id="install">
   <div class="wrap">
     <div class="head"><h2>Installing: about the warnings</h2><p>InkShelfs is free and isn’t sold through the Microsoft Store or Google Play, so it isn’t signed with a paid publisher certificate. The first time you open it, Windows or Android will warn about an unknown app. That’s expected; here’s exactly what to tap.</p></div>
@@ -495,6 +537,7 @@ footer a{display:inline-block;padding:12px 0}
     <div class="head"><h2>Questions</h2></div>
     <div class="faq">
       <details><summary>What happened to NovelArchiver?</summary><p>It’s the same app with a new name. InkShelfs opens your existing NovelArchiver library on Windows, and manga gets its own shelf beside it. On Android, InkShelfs installs over the NovelArchiver test app and keeps your library.</p></details>
+      <details><summary>What’s the Testing version?</summary><p>An early build with the next big feature, listen mode, which reads your saved chapters aloud. It may have bugs that Stable doesn’t. It uses the same library, so you can try it and go back. On Android, back up first, because going back means uninstalling.</p></details>
       <details><summary>Can it read Chinese or Japanese novels?</summary><p>Yes, since 3.2. Chapters from 69shuba, UUKanshu, Shousetsuka ni Narou and Kakuyomu are saved as written and translated to English with Google Translate as they download, free and without an account. The title and chapter list are translated too, and the reader’s EN / 原文 switch shows the original. To find one, type its title in Chinese or Japanese, or turn on 中文 / 日本語 under the search results. 69shuba isn’t searched (it asks you to verify you’re human every time), so paste its links instead.</p></details>
       <details><summary>Does Android have manga?</summary><p>Yes, since 3.1: the same sites, reader and library as on Windows. Swipe to turn pages and double-tap to zoom.</p></details>
       <details><summary>How much space does manga take?</summary><p>A chapter is a set of pictures, usually 5–30 MB. A long series can take a few GB, so you can delete the pages of chapters you’ve read from the series page and download them again later.</p></details>
@@ -516,6 +559,7 @@ footer a{display:inline-block;padding:12px 0}
       <a class="btn primary dl" data-os="Windows" href="https://github.com/sulaimankhan8/novelarchiver/releases/latest/download/InkShelfs.exe">Download for Windows</a>
       <a class="btn dl" data-os="Android" href="https://github.com/sulaimankhan8/novelarchiver/releases/latest/download/InkShelfs-android-test.apk">Download for Android</a>
     </div>
+    <p class="note muted">Want listen mode early? <a href="#versions">Try the Testing version</a>.</p>
   </div>
 </section>
 </main>

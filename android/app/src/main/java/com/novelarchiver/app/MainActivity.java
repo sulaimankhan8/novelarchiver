@@ -3,7 +3,6 @@ package com.novelarchiver.app;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.content.Intent;
-import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
@@ -30,12 +29,9 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.novelarchiver.core.mobile.Core;
-import com.novelarchiver.core.mobile.Mobile;
-import com.novelarchiver.core.mobile.Network;
 import com.novelarchiver.core.mobile.Response;
 
 import java.io.ByteArrayInputStream;
-import java.io.File;
 import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
@@ -55,6 +51,7 @@ public class MainActivity extends AppCompatActivity {
     private SiteBrowser siteBrowser;
     private NovelBridge bridge;
     private Core core;
+    private ChapterPlayer.Listener playerListener;
     private CompletableFuture<Uri> pendingPick;
     private final ActivityResultLauncher<String[]> openBackup =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -170,24 +167,23 @@ public class MainActivity extends AppCompatActivity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
+        // Listen opens the chapter and starts reading aloud; the tap on Listen
+        // doesn't carry over to the new page. Only the app's own pages load
+        // here (sites open in SiteBrowser, which keeps the default).
+        s.setMediaPlaybackRequiresUserGesture(false);
 
         bridge = new NovelBridge(this, webView);
-        try {
-            File library = new File(getFilesDir(), "library");
-            core = Mobile.new_(library.getAbsolutePath(), bridge, siteBrowser);
-            bridge.setCore(core);
-            // "Only on Wi-Fi": downloads pause while the connection is metered.
-            final ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-            core.setNetwork(new Network() {
-                @Override
-                public boolean unmetered() {
-                    return cm == null || !cm.isActiveNetworkMetered();
-                }
-            });
-        } catch (Exception e) {
-            Log.e(TAG, "core start failed", e);
-        }
+        // The core outlives this activity while a chapter is playing
+        // (ListenService), so it comes from CoreHost.
+        core = CoreHost.get(this);
+        if (core != null) bridge.setCore(core);
+        else Log.e(TAG, "core start failed");
+        CoreHost.attachActivity(bridge, siteBrowser);
         webView.addJavascriptInterface(bridge, "NovelBridge");
+        // Listen mode: the player's state goes to the reader's player bar.
+        playerListener = json -> webView.evaluateJavascript(
+                "window.__inkListen && window.__inkListen(" + json + ")", null);
+        ChapterPlayer.listener = playerListener;
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -234,7 +230,56 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.loadUrl("https://" + HOST + "/");
+        String listening = listeningPath(getIntent());
+        webView.loadUrl("https://" + HOST + (listening != null ? listening : "/"));
+        if (ChapterPlayer.wasKilled(this)) offerBackgroundSetting();
+        // Listen mode: prepare the next chapters while the phone charges.
+        PrepareWorker.schedule(this);
+    }
+
+    /**
+     * Listening was stopped by Android (or the phone maker's cleaner) last
+     * time. Offer the setting that lets InkShelfs keep running, once, and
+     * only if it isn't already exempt from battery optimization.
+     */
+    private void offerBackgroundSetting() {
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Listening was stopped")
+                .setMessage("Android closed InkShelfs while it was reading to you. To keep listening with the screen off, "
+                        + "let InkShelfs run without battery limits: in the list, find InkShelfs and choose "
+                        + "“Don’t optimize” (or “Unrestricted”).")
+                .setPositiveButton("Open settings", (d, w) -> {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Exception e) {
+                        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName())));
+                    }
+                })
+                .setNegativeButton("Not now", null)
+                .show();
+    }
+
+    /** The chapter being listened to, for a tap on the media notification. */
+    private static String listeningPath(Intent intent) {
+        if (intent == null || !ListenService.ACTION_OPEN.equals(intent.getAction())) return null;
+        ChapterPlayer p = ChapterPlayer.peek();
+        if (p == null || !p.isActive()) return null;
+        return "/library/" + Uri.encode(p.slug()) + "/" + p.chapter();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String path = listeningPath(intent);
+        if (path == null || webView == null) return;
+        if (siteBrowserPanel != null) siteBrowserPanel.setVisibility(View.GONE);
+        // Already reading that book: the page follows the player by itself.
+        String at = webView.getUrl() == null ? "" : Uri.parse(webView.getUrl()).getPath();
+        String book = path.substring(0, path.lastIndexOf('/') + 1);
+        if (at == null || !at.startsWith(book)) webView.loadUrl("https://" + HOST + path);
     }
 
     private WebResourceResponse serveLibrary(String path) {
@@ -288,7 +333,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         DownloadService.stop(this);
-        if (core != null) core.shutdown();
+        if (ChapterPlayer.listener == playerListener) ChapterPlayer.listener = null;
+        // Stops the core unless a chapter is still playing.
+        CoreHost.detachActivity();
         if (bridge != null) bridge.close();
         if (webView != null) webView.destroy();
         super.onDestroy();
