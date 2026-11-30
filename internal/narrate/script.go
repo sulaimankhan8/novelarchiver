@@ -85,6 +85,13 @@ type Segment struct {
 	Pause  Pause  `json:"pause"`
 	// Box groups consecutive System lines (1-based; 0 = not in a box).
 	Box int `json:"box,omitempty"`
+	// Quotes are the quoted stretches of Text (rune ranges), found over the
+	// whole paragraph, so a quote of several sentences stays one quote.
+	Quotes [][2]int `json:"quotes,omitempty"`
+	// QuoteOpen marks the last segment of a paragraph that ends inside a
+	// quote never closed: a speech that carries on in the next paragraph.
+	QuoteOpen bool `json:"quoteOpen,omitempty"`
+	quotesSet bool // Quotes were found by Build (else: from Text alone)
 }
 
 // Box is a run of System lines: a pop-up, a quest notice or a status sheet.

@@ -67,6 +67,105 @@ func TestText(t *testing.T) {
 	}
 }
 
+// Everyday notation and capitals (notation.go, shortwords.go).
+func TestNotation(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// Capitals: words, not spelled out
+		{`I AM so confused.`, `I am so confused.`},
+		{`He was MAD.`, `He was mad.`},
+		{`Who ATE my pie?`, `Who ate my pie?`},
+		{`For the CLAN!`, `For the clan!`},
+		{`Lv.99 (MAX)`, `Level ninety-nine, max.`},
+		// ... and what stays letters
+		{`His ELO is high.`, `His E L O is high.`},
+		{`FBI! Open up!`, `F B I! Open up!`},
+		{`The PhD student`, `The P H D student.`},
+		{`The UN met NATO.`, `The U N met Nato.`},
+		{`The US Army came.`, `The U S Army came.`},
+		{`Help US!`, `Help us!`},
+		{`KAI, run!`, `kai, run!`},
+		{`Watch out, KAI!`, `Watch out, kai!`},
+		// Times
+		{`It's 5 AM.`, `It's five A M.`},
+		{`7am sharp`, `seven A M sharp.`},
+		{`At 10:30 p.m. we left.`, `At ten thirty P M we left.`},
+		{`We met at 5 p.m. It rained.`, `We met at five P M. It rained.`},
+		{`from 9am-5pm`, `from nine A M to five P M.`},
+		{`I AM 5 years old.`, `I am five years old.`},
+		{`I am 7. I am 8 years old.`, `I am seven. I am eight years old.`},
+		{`What level 5 am I?`, `What level five am I?`},
+		{`[23:59:59]`, `twenty-three hours, fifty-nine minutes, fifty-nine seconds.`},
+		{`[00:00:00]`, `zero seconds.`},
+		// Numbers, years, Roman numerals
+		{`He is ranked No. 1 in the city.`, `He is ranked number one in the city.`},
+		{`No. I won't.`, `No. I won't.`},
+		{`007`, `zero zero seven.`},
+		{`Chapter 05`, `Chapter five.`},
+		{`the 1990s`, `the nineteen nineties.`},
+		{`the '90s`, `the nineties.`},
+		{`He was in his 20s.`, `He was in his twenties.`},
+		{`the 2000s`, `the two thousands.`},
+		{`2019-2021`, `twenty nineteen to twenty twenty-one.`},
+		{`King Louis XIV`, `King Louis the fourteenth.`},
+		{`The number XIII appeared.`, `The number thirteen appeared.`},
+		{`[VI]`, `six.`},
+		{`3D and 5v5`, `three D and five v five.`},
+		{`Candidate N128`, `Candidate N one hundred twenty-eight.`},
+		// Money and large numbers
+		{`I paid $1.2M for it.`, `I paid one point two million dollars for it.`},
+		{`It costs $3.50.`, `It costs three dollars and fifty cents.`},
+		{`$1`, `one dollar.`},
+		{`$0.99`, `ninety-nine cents.`},
+		{`$5 million`, `five million dollars.`},
+		{`£20 and 5$`, `twenty pounds and five dollars.`},
+		{`5k gold`, `five thousand gold.`},
+		{`1.2M damage`, `one point two million damage.`},
+		{`Class 3B was empty.`, `Class three B was empty.`},
+		// Units
+		{`It was 5m away.`, `It was five meters away.`},
+		{`a 5m wall`, `a five meter wall.`},
+		{`He has 5m gold.`, `He has five million gold.`},
+		{`Cooldown: 5m`, `Cooldown: five minutes.`},
+		{`Duration: 10m 30s`, `Duration: ten minutes thirty seconds.`},
+		{`He ran 100m in 9s.`, `He ran one hundred meters in nine seconds.`},
+		{`30s later`, `thirty seconds later.`},
+		{`With two Rank 9s fighting`, `With two Rank nines fighting.`},
+		{`Two 6s and two 40s`, `Two sixes and two forties.`},
+		{`60 km/h and 3kg`, `sixty kilometers per hour and three kilograms.`},
+		{`He was 5'11" tall.`, `He was five foot eleven tall.`},
+		{`a 12" blade`, `a twelve inch blade.`},
+		{`"I'm 12" he said.`, `"I'm twelve" he said.`},
+		{`It's 30°C outside.`, `It's thirty degrees Celsius outside.`},
+		// Fractions and scores
+		{`2½ hours`, `two and a half hours.`},
+		{`He got 1/2 of the gold.`, `He got one half of the gold.`},
+		{`3/4 cup`, `three quarters of a cup.`},
+		{`Progress: 1/2`, `Progress: one of two.`},
+		{`Health: 50/50`, `Health: fifty of fifty.`},
+		{`It's 50/50.`, `It's fifty fifty.`},
+		{`open 24/7`, `open twenty-four seven.`},
+		// Abbreviations
+		{`12 Main St.`, `twelve Main Street.`},
+		{`St. Peter smiled.`, `Saint Peter smiled.`},
+		{`Alex vs. Garen`, `Alex versus Garen.`},
+		{`swords, bows, etc. Each was new.`, `swords, bows, et cetera. Each was new.`},
+		{`What the f***?`, `What the fuck?`},
+		// Stretched words
+		{`Goood! Sooon! Offf! Shooot!`, `Good! Soon! Off! Shoot!`},
+		{`Ahhh... Hmmm...`, `Ah... Hm...`},
+	}
+	for _, c := range cases {
+		if got := Text(c.in, Options{}); got != c.want {
+			t.Errorf("Text(%q)\n got  %q\n want %q", c.in, got, c.want)
+		}
+	}
+	// A word the novel has a pronunciation for is a word.
+	kai := Options{Known: func(w string) bool { return w == "kai" }}
+	if got := Text("Where is KAI?", kai); got != "Where is kai?" {
+		t.Errorf("a known name: %q", got)
+	}
+}
+
 func TestTitle(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{"Chapter 300: The Superior Race [Part 2]", "Chapter three hundred. The Superior Race, part two."},

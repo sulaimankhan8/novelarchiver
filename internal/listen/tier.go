@@ -3,6 +3,7 @@ package listen
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"sync"
 	"time"
@@ -57,10 +58,19 @@ func (m *speedMeter) rtf() (float64, bool) {
 func (s *Service) onSpeak(took time.Duration, audioSec float64) {
 	// Wall-clock time includes any time the app was frozen or the phone
 	// asleep (Realme freezes background work with the screen off): a clip
-	// "taking" over 4x real time was suspended, not slow. Background
-	// preparation isn't timed at all, for the same reason.
-	if audioSec > 0 && took.Seconds()/audioSec > 4 {
-		return
+	// far slower than this device's usual speed was suspended, not slow.
+	// (A fixed limit hid genuinely slow phones, which then never left the
+	// "keeps up" tier.) Background preparation isn't timed at all, for the
+	// same reason.
+	if audioSec > 0 {
+		r := took.Seconds() / audioSec
+		limit := 10.0
+		if cur, ok := s.meter.rtf(); ok {
+			limit = math.Max(2, 4*cur)
+		}
+		if r > limit {
+			return
+		}
 	}
 	s.mu.Lock()
 	preparing := s.prepareN > 0

@@ -161,3 +161,50 @@ func TestNoText(t *testing.T) {
 		t.Error("no folder should be made for a chapter with no text")
 	}
 }
+
+// A chapter saved before every FLAC frame said its sample rate is repaired
+// when it's next opened: same sound, files a phone can seek in.
+func TestOldAudioIsRepaired(t *testing.T) {
+	st, r, eng := setup(t)
+	s := NewService(st, r.Config)
+	s.SetEngine(eng)
+	defer s.Close()
+	s.Want("demo", 1)
+	waitFor(t, "chapter ready", func() bool { return s.Status("demo", 1).State == "ready" })
+	c := s.Status("demo", 1).Chapter
+	if c.Audio != audioFormat {
+		t.Fatalf("a new chapter has audio format %d", c.Audio)
+	}
+	// Make it look old, and damage nothing: the repair must be a no-op on
+	// the sound and mark the chapter done.
+	dir := r.ChapterDir("demo", 1)
+	before, _, err := audio.ReadAudio(filepath.Join(dir, c.Blocks[0].File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Audio = 0
+	if err := writeJSON(filepath.Join(dir, "blocks.json"), c); err != nil {
+		t.Fatal(err)
+	}
+	calls := eng.calls
+	if got := s.Status("demo", 1); got.State != "ready" || got.Chapter.Audio != audioFormat {
+		t.Errorf("state %s, audio format %d", got.State, got.Chapter.Audio)
+	}
+	if saved, err := r.Load("demo", 1); err != nil || saved.Audio != audioFormat {
+		t.Errorf("the repair wasn't saved: %v", err)
+	}
+	after, _, err := audio.ReadAudio(filepath.Join(dir, c.Blocks[0].File))
+	if err != nil || len(after) != len(before) {
+		t.Errorf("block 0: %d samples, was %d (%v)", len(after), len(before), err)
+	}
+	if eng.calls != calls {
+		t.Error("the repair used the voice")
+	}
+	// A file that can't be repaired leaves the chapter as it is.
+	c.Audio = 0
+	_ = writeJSON(filepath.Join(dir, "blocks.json"), c)
+	_ = os.WriteFile(filepath.Join(dir, c.Blocks[0].File), []byte("not audio"), 0o644)
+	if got := s.Status("demo", 1); got.State != "ready" || got.Chapter.Audio != 0 {
+		t.Errorf("damaged: state %s, audio format %d", got.State, got.Chapter.Audio)
+	}
+}

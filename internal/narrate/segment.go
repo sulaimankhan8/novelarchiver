@@ -423,7 +423,8 @@ func assemble(lines []*line, o Options) *Script {
 		if l.kind != lineSystem || len(l.text) > 200 {
 			ranges = splitSentences(l.text)
 		}
-		quoted := quoteMask(l.text)
+		quoted, open := quoteSpans(l.text)
+		first := len(s.Segments)
 		for _, r := range ranges {
 			a, b := trimRange(l.text, r[0], r[1])
 			if a >= b {
@@ -446,6 +447,7 @@ func assemble(lines []*line, o Options) *Script {
 				if mostlyQuoted(l.text[a:b], quoted[a:b]) {
 					seg.Kind = KindDialogue
 				}
+				seg.Quotes, seg.quotesSet = runsOf(quoted, a, b), true
 			}
 			id := add(seg, l)
 			if l.kind == lineSystem {
@@ -454,6 +456,9 @@ func assemble(lines []*line, o Options) *Script {
 				bx.Lines++
 				bx.IsStatus = bx.IsStatus || l.status
 			}
+		}
+		if n := len(s.Segments); open && n > first && s.Segments[n-1].quotesSet {
+			s.Segments[n-1].QuoteOpen = true
 		}
 	}
 	if n := len(s.Segments); n > 0 {
@@ -501,42 +506,4 @@ func trimRange(rs []rune, a, b int) (int, int) {
 		b--
 	}
 	return a, b
-}
-
-// quoteMask marks the runes of rs that are inside double quotes.
-func quoteMask(rs []rune) []bool {
-	m := make([]bool, len(rs))
-	in := false
-	for i, r := range rs {
-		switch r {
-		case '“':
-			in = true
-		case '”':
-			m[i] = true
-			in = false
-			continue
-		case '"':
-			if in {
-				m[i] = true
-				in = false
-				continue
-			}
-			in = true
-		}
-		m[i] = in
-	}
-	return m
-}
-
-func mostlyQuoted(rs []rune, mask []bool) bool {
-	letters, in := 0, 0
-	for i, r := range rs {
-		if unicode.IsLetter(r) {
-			letters++
-			if mask[i] {
-				in++
-			}
-		}
-	}
-	return letters > 0 && in*2 >= letters
 }

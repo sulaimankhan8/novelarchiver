@@ -109,7 +109,7 @@ func numberWords(tok string) string {
 	tok = strings.ReplaceAll(tok, ",", "")
 	intPart, frac, hasFrac := strings.Cut(tok, ".")
 	var out string
-	if len(intPart) > 15 {
+	if len(intPart) > 15 || len(intPart) > 2 && strings.HasPrefix(intPart, "00") { // "007"
 		out = digitsWords(intPart)
 	} else if n, err := strconv.ParseInt(intPart, 10, 64); err == nil {
 		out = Cardinal(n)

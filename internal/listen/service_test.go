@@ -1,11 +1,13 @@
 package listen
 
 import (
+	"context"
 	"os"
 	"testing"
 	"time"
 
 	"novelarchiver/internal/library"
+	"novelarchiver/internal/tts"
 )
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -114,5 +116,52 @@ func TestServiceKeepsOnlyRecentChapters(t *testing.T) {
 	s.ClearAudio()
 	if u := s.Usage(); u.Chapters > 2 {
 		t.Errorf("after ClearAudio: %+v", u)
+	}
+}
+
+// slowTone takes wall time in proportion to the audio it makes.
+type slowTone struct {
+	tts.Tone
+	rtf float64
+}
+
+func (s slowTone) Speak(ctx context.Context, voice, text string) (tts.Audio, error) {
+	a, err := s.Tone.Speak(ctx, voice, text)
+	time.Sleep(time.Duration(float64(len(a.PCM)) / float64(s.SampleRate()) * s.rtf * float64(time.Second)))
+	return a, err
+}
+
+func TestStatusReportsSpeedAndLength(t *testing.T) {
+	st, r, _ := setup(t)
+	s := NewService(st, r.Config)
+	s.SetEngine(slowTone{rtf: 0.03}) // about 33x faster than real time
+	defer s.Close()
+	s.Want("demo", 1)
+	var speed float64
+	var est int
+	sawWait := false
+	waitFor(t, "chapter ready", func() bool {
+		x := s.StatusAt("demo", 1, 0, 1)
+		if x.State == "rendering" && x.Speed > 0 {
+			speed, est = x.Speed, x.EstMs
+			// Far ahead of playback: nothing to wait for once a little is ready.
+			if !x.Play && x.Chapter != nil && x.Chapter.DurationMs > 3000 {
+				sawWait = true
+			}
+		}
+		return x.State == "ready"
+	})
+	final := s.Status("demo", 1).Chapter.DurationMs
+	if speed < 5 || speed > 40 {
+		t.Errorf("speed %.1f, want about 33 (less the mixing)", speed)
+	}
+	if est < final*3/4 || est > final*5/4 {
+		t.Errorf("estimated %d ms, the chapter is %d ms", est, final)
+	}
+	if sawWait {
+		t.Error("a device far faster than playback was told to wait")
+	}
+	if x := s.StatusAt("demo", 1, 0, 1); !x.Play || x.Pct != 100 {
+		t.Errorf("a ready chapter: play=%v pct=%d", x.Play, x.Pct)
 	}
 }

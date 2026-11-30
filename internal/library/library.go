@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"novelarchiver/internal/clean"
 )
 
 // Chapter states.
@@ -320,13 +322,16 @@ func (s *Store) WriteChapter(slug string, num int, html string) error {
 	return os.WriteFile(p, []byte(html), 0o644)
 }
 
-// ReadChapter loads a cleaned fragment.
+// ReadChapter loads a cleaned fragment. Chapters saved before the cleaner
+// removed a site's repeated text are repaired as they're read: the reader,
+// listen mode and exports all read them here, so they agree on the text,
+// and the saved file isn't touched.
 func (s *Store) ReadChapter(slug string, num int) (string, error) {
 	if err := validSlug(slug); err != nil {
 		return "", err
 	}
 	b, err := os.ReadFile(s.ChapterPath(slug, num))
-	return string(b), err
+	return clean.Saved(string(b)), err
 }
 
 // ImageName is the stored file name for an image URL.

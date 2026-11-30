@@ -3,8 +3,8 @@ package normalize
 import "strings"
 
 // commonWords are lower-case English words that appear in capitals in novels
-// (shouting, emphasis) and must be read as words, not spelled out. It is a
-// fallback for when no voice lexicon is loaded (Options.Known).
+// (shouting, emphasis) and must be read as words, not spelled out, with
+// the short words in shortwords.go. Options.Known can add to them.
 var commonWords = func() map[string]bool {
 	m := map[string]bool{}
 	for _, w := range strings.Fields(commonWordList) {

@@ -4,12 +4,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
+
+	"github.com/PuerkitoBio/goquery"
 
 	"novelarchiver/internal/library"
 	"novelarchiver/internal/listen"
+	"novelarchiver/internal/narrate"
 	"novelarchiver/internal/tts"
 )
 
@@ -106,5 +111,65 @@ func TestNoListenWithoutService(t *testing.T) {
 	}
 	if rec := lget(t, h, "/library/demo/listen/1"); rec.Code == 200 {
 		t.Error("listen routes must be off without a service")
+	}
+}
+
+// A chapter saved with a site's repeated text and page code shows and is
+// read once, the highlight still lands on the words being read, and the
+// saved file is left as it is.
+func TestDamagedSavedChapter(t *testing.T) {
+	h := listenHandler(t)
+	saved := `<h1 class="ch-title">Chapter 1</h1>
+<p>It was raining. Nobody spoke.</p>` +
+		`<p>The lamp went out.1&#34;&gt; &lt;anno data-annotation-id=&#34;a-1&#34; data-title=&#34;The lamp went out.&#34;&gt;The lamp went out.<sup>1</sup>&lt;/anno&gt;</p>` +
+		`<p> Steel Skin (B)]&#34;&gt; [2. Iron Skin (C) -&gt; Steel Skin (B)]</p>` +
+		`<p>She lit a candle. &lt; Level Up! &gt; He smiled.</p>`
+	if err := h.Store.WriteChapter("demo", 1, saved); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := goquery.NewDocumentFromReader(lget(t, h, "/library/demo/1").Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown := doc.Find("#ch-text")
+	text := shown.Text()
+	for _, once := range []string{"The lamp went out.", "Steel Skin (B)]", "< Level Up! >"} {
+		if n := strings.Count(text, once); n != 1 {
+			t.Errorf("the page shows %q %d times", once, n)
+		}
+	}
+	for _, junk := range []string{"anno", "data-", `">`} {
+		if strings.Contains(text, junk) {
+			t.Errorf("the page still shows %q", junk)
+		}
+	}
+
+	// Every segment's offsets pick out its own words on that page, the way
+	// the player's highlight does (UTF-16 offsets into each block's text).
+	script, err := h.Listen.Script("demo", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heard := ""
+	for _, sg := range script.Segments {
+		heard += sg.Spoken + "\n"
+		if sg.Block < 0 {
+			continue // the title, announced but not on the page
+		}
+		block := utf16.Encode([]rune(shown.Children().Eq(sg.Block).Text()))
+		if sg.End > len(block) || string(utf16.Decode(block[sg.Start:sg.End])) != sg.Text {
+			t.Errorf("the highlight for %q is off (block %d, %d to %d)", sg.Text, sg.Block, sg.Start, sg.End)
+		}
+		if strings.Contains(sg.Text, "Iron Skin") && sg.Kind != narrate.KindSystem {
+			t.Errorf("the skill line is %s, not a System line", sg.Kind)
+		}
+	}
+	if strings.Count(heard, "The lamp went out.") != 1 || strings.Contains(heard, "anno") || strings.Contains(heard, "data") {
+		t.Errorf("read aloud:\n%s", heard)
+	}
+
+	if onDisk, _ := os.ReadFile(h.Store.ChapterPath("demo", 1)); string(onDisk) != saved {
+		t.Error("the saved chapter was rewritten")
 	}
 }

@@ -28,37 +28,167 @@ func EncodeFLAC(w io.Writer, pcm []float32, rate int) error {
 		}
 		s[i] = int32(v * 32767)
 	}
-	var out bytes.Buffer
-	out.WriteString("fLaC")
-	// STREAMINFO, the last (only) metadata block.
-	out.Write([]byte{0x80, 0, 0, 34})
-	var si [34]byte
-	min := flacBlock
-	if len(s) < min {
-		min = len(s)
-	}
-	if min < 16 {
-		min = 16
-	}
-	binary.BigEndian.PutUint16(si[0:], uint16(min))
-	binary.BigEndian.PutUint16(si[2:], flacBlock)
-	// min/max frame size unknown (0). Then 20 bits rate, 3 bits channels-1,
-	// 5 bits bps-1, 36 bits total samples.
-	total := uint64(len(s))
-	v := uint64(rate)<<44 | uint64(0)<<41 | uint64(15)<<36 | (total & (1<<36 - 1))
-	binary.BigEndian.PutUint64(si[10:], v)
-	// MD5 left zero: "not computed", which decoders accept.
-	out.Write(si[:])
+	_, err := w.Write(encodeFLACInt(s, rate))
+	return err
+}
+
+func encodeFLACInt(s []int32, rate int) []byte {
+	var f flacFile
 	for frame, at := 0, 0; at < len(s); frame, at = frame+1, at+flacBlock {
 		end := at + flacBlock
 		if end > len(s) {
 			end = len(s)
 		}
-		writeFrame(&out, s[at:end], frame)
+		var buf bytes.Buffer
+		writeFrame(&buf, s[at:end], frame, rate)
+		f.add(buf.Bytes(), end-at)
 	}
-	_, err := w.Write(out.Bytes())
-	return err
+	return f.bytes(rate)
 }
+
+// flacFile collects a stream's frames, then puts its headers in front.
+type flacFile struct {
+	frames             []byte
+	seek               []byte // SEEKTABLE: 18 bytes a frame
+	total              int    // samples
+	minFrame, maxFrame int    // bytes
+}
+
+func (f *flacFile) add(frame []byte, samples int) {
+	if f.minFrame == 0 || len(frame) < f.minFrame {
+		f.minFrame = len(frame)
+	}
+	if len(frame) > f.maxFrame {
+		f.maxFrame = len(frame)
+	}
+	f.seek = binary.BigEndian.AppendUint64(f.seek, uint64(f.total))
+	f.seek = binary.BigEndian.AppendUint64(f.seek, uint64(len(f.frames)))
+	f.seek = binary.BigEndian.AppendUint16(f.seek, uint16(samples))
+	f.frames = append(f.frames, frame...)
+	f.total += samples
+}
+
+// bytes is the whole file: STREAMINFO, then a SEEKTABLE with every frame
+// (0.17 s at 24 kHz, about 0.5% of the file), so a player jumps straight
+// to the right one instead of searching the file for it.
+func (f *flacFile) bytes(rate int) []byte {
+	out := append([]byte("fLaC"), 0x00, 0, 0, 34)
+	var si [34]byte
+	// The block sizes leave out the last, shorter block.
+	binary.BigEndian.PutUint16(si[0:], flacBlock)
+	binary.BigEndian.PutUint16(si[2:], flacBlock)
+	putUint24(si[4:], f.minFrame)
+	putUint24(si[7:], f.maxFrame)
+	// 20 bits rate, 3 bits channels-1, 5 bits bps-1, 36 bits total samples.
+	v := uint64(rate)<<44 | uint64(0)<<41 | uint64(15)<<36 | (uint64(f.total) & (1<<36 - 1))
+	binary.BigEndian.PutUint64(si[10:], v)
+	// MD5 left zero: "not computed", which decoders accept.
+	out = append(out, si[:]...)
+	out = append(out, 0x83, 0, 0, 0) // SEEKTABLE, the last metadata block
+	putUint24(out[len(out)-3:], len(f.seek))
+	out = append(out, f.seek...)
+	return append(out, f.frames...)
+}
+
+// RepairFLAC rewrites a file made before every frame said its sample rate
+// (see writeFrame), which Android can't seek in. The sound isn't touched
+// or decoded: only the frame headers and checksums change, and the seek
+// table is added. A file that needs nothing comes back as it is.
+func RepairFLAC(data []byte) ([]byte, error) {
+	start, rate, total, err := flacHead(data)
+	if err != nil {
+		return nil, err
+	}
+	if start == len(data) || start+4 > len(data) || data[start+2]&0x0F != 0 {
+		return data, nil
+	}
+	code, known := flacRates[rate]
+	if !known { // no short code to write in place: make it again
+		s, _, err := decodeFLACInt(data)
+		if err != nil {
+			return nil, err
+		}
+		return encodeFLACInt(s, rate), nil
+	}
+	var f flacFile
+	for frame, pos := 0, start; pos < len(data); frame++ {
+		hdr := frameHeaderLen(data[pos:], frame)
+		if hdr == 0 {
+			return nil, errors.New("flac: frame header")
+		}
+		n := min(flacBlock, total-f.total)
+		// The frame ends where its checksum matches and the next one starts
+		// (or the file ends).
+		end := -1
+		crc := crc16(data[pos : pos+hdr])
+		for i := pos + hdr; i+2 <= len(data); i++ {
+			if (i+2 == len(data) || frameHeaderLen(data[i+2:], frame+1) > 0) && binary.BigEndian.Uint16(data[i:]) == crc {
+				end = i
+				break
+			}
+			crc = crc16Next(crc, data[i])
+		}
+		if end < 0 || n <= 0 {
+			return nil, errors.New("flac: frame end")
+		}
+		out := append([]byte(nil), data[pos:end]...)
+		out[2] |= byte(code)
+		out[hdr-1] = crc8(out[:hdr-1])
+		sum := crc16(out)
+		f.add(append(out, byte(sum>>8), byte(sum)), n)
+		pos = end + 2
+	}
+	if f.total != total {
+		return nil, errors.New("flac: total samples")
+	}
+	return f.bytes(rate), nil
+}
+
+// frameHeaderLen is the length of the header at the start of b if it's
+// frame number n of an older file (no sample rate of its own), or 0.
+func frameHeaderLen(b []byte, n int) int {
+	if len(b) < 6 || b[0] != 0xFF || b[1] != 0xF8 || b[2] != 0xC0 && b[2] != 0x70 || b[3] != 0x08 {
+		return 0
+	}
+	num := &bitWriter{}
+	writeUTF8(num, uint64(n))
+	want := num.bytes()
+	l := 4 + len(want)
+	if b[2] == 0x70 {
+		l += 2 // the block size
+	}
+	if len(b) <= l || !bytes.Equal(b[4:4+len(want)], want) || crc8(b[:l]) != b[l] {
+		return 0
+	}
+	return l + 1
+}
+
+// flacHead reads the metadata: where the frames start, and STREAMINFO's
+// sample rate and length.
+func flacHead(data []byte) (start, rate, total int, err error) {
+	if len(data) < 42 {
+		return 0, 0, 0, errors.New("flac: too short")
+	}
+	if string(data[:4]) != "fLaC" || data[4]&0x7F != 0 {
+		return 0, 0, 0, errors.New("flac: not one of ours")
+	}
+	v := binary.BigEndian.Uint64(data[18:])
+	// Files from before the SEEKTABLE have nothing after STREAMINFO.
+	start = 4
+	for last := false; !last; {
+		if start+4 > len(data) {
+			return 0, 0, 0, errors.New("flac: cut short")
+		}
+		last = data[start]&0x80 != 0
+		start += 4 + (int(data[start+1])<<16 | int(data[start+2])<<8 | int(data[start+3]))
+	}
+	if start > len(data) {
+		return 0, 0, 0, errors.New("flac: cut short")
+	}
+	return start, int(v >> 44), int(v & (1<<36 - 1)), nil
+}
+
+func putUint24(b []byte, v int) { b[0], b[1], b[2] = byte(v>>16), byte(v>>8), byte(v) }
 
 // WriteFLAC writes PCM to a FLAC file.
 func WriteFLAC(path string, pcm []float32, rate int) error {
@@ -69,7 +199,13 @@ func WriteFLAC(path string, pcm []float32, rate int) error {
 	return os.WriteFile(path, buf.Bytes(), 0o644)
 }
 
-func writeFrame(out *bytes.Buffer, s []int32, frame int) {
+// flacRates are the sample rates a frame header has a code for.
+var flacRates = map[int]uint64{8000: 4, 16000: 5, 22050: 6, 24000: 7, 32000: 8, 44100: 9, 48000: 10, 96000: 11}
+
+// rateInHz is the code for a rate written out after the frame number.
+const rateInHz = 13
+
+func writeFrame(out *bytes.Buffer, s []int32, frame, rate int) {
 	bw := &bitWriter{}
 	// Header: sync (14 bits) + reserved 0 + fixed blocking (0).
 	bw.bits(0x3FFE, 14)
@@ -81,13 +217,23 @@ func writeFrame(out *bytes.Buffer, s []int32, frame int) {
 	} else {
 		bw.bits(0x7, 4) // 16-bit (blocksize-1) follows the frame number
 	}
-	bw.bits(0, 4)   // sample rate: from STREAMINFO
+	// Every frame says its sample rate. "From STREAMINFO" (0) is allowed,
+	// but Android's decoder forgets STREAMINFO when a seek flushes it, and
+	// then gives no sound for the rest of the file.
+	code, known := flacRates[rate]
+	if !known {
+		code = rateInHz
+	}
+	bw.bits(code, 4)
 	bw.bits(0, 4)   // mono
 	bw.bits(0x4, 3) // 16 bits per sample
 	bw.bits(0, 1)   // reserved
 	writeUTF8(bw, uint64(frame))
 	if n != flacBlock {
 		bw.bits(uint64(n-1), 16)
+	}
+	if !known {
+		bw.bits(uint64(rate), 16)
 	}
 	hdr := bw.bytes()
 	bw.byte8(crc8(hdr))
@@ -313,13 +459,18 @@ func crc8(data []byte) byte {
 func crc16(data []byte) uint16 {
 	var c uint16
 	for _, d := range data {
-		c ^= uint16(d) << 8
-		for i := 0; i < 8; i++ {
-			if c&0x8000 != 0 {
-				c = c<<1 ^ 0x8005
-			} else {
-				c <<= 1
-			}
+		c = crc16Next(c, d)
+	}
+	return c
+}
+
+func crc16Next(c uint16, d byte) uint16 {
+	c ^= uint16(d) << 8
+	for i := 0; i < 8; i++ {
+		if c&0x8000 != 0 {
+			c = c<<1 ^ 0x8005
+		} else {
+			c <<= 1
 		}
 	}
 	return c
@@ -347,17 +498,10 @@ func (r *bitReader) bits(n uint) uint64 {
 func signed(v uint64, n uint) int32 { return int32(int64(v<<(64-n)) >> (64 - n)) }
 
 func decodeFLACInt(data []byte) ([]int32, int, error) {
-	if len(data) < 42 {
-		return nil, 0, errors.New("flac: too short")
+	pos, rate, total, err := flacHead(data)
+	if err != nil {
+		return nil, 0, err
 	}
-	if string(data[:4]) != "fLaC" || data[4] != 0x80 {
-		return nil, 0, errors.New("flac: not one of ours")
-	}
-	si := data[8:42]
-	v := binary.BigEndian.Uint64(si[10:])
-	rate := int(v >> 44)
-	total := int(v & (1<<36 - 1))
-	pos := 42
 	var out []int32
 	for pos < len(data) {
 		start := pos
@@ -367,7 +511,8 @@ func decodeFLACInt(data []byte) ([]int32, int, error) {
 		}
 		r.bits(2)
 		bs := r.bits(4)
-		r.bits(4 + 4 + 3 + 1)
+		sr := r.bits(4)
+		r.bits(4 + 3 + 1)
 		first := r.bits(8)
 		extra := 0
 		for m := uint64(0x80); first&m != 0 && m > 0x08; m >>= 1 {
@@ -379,6 +524,9 @@ func decodeFLACInt(data []byte) ([]int32, int, error) {
 		n := flacBlock
 		if bs == 0x7 {
 			n = int(r.bits(16)) + 1
+		}
+		if sr == rateInHz {
+			r.bits(16)
 		}
 		hdrLen := r.pos / 8
 		if crc8(data[start:start+int(hdrLen)]) != byte(r.bits(8)) {

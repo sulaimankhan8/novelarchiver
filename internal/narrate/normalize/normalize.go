@@ -18,15 +18,16 @@ import (
 // Options tunes normalization.
 type Options struct {
 	// Known reports whether a lower-case word is a real word the voice knows
-	// (for example, it is in the Kokoro lexicon). It is optional; without it
-	// the built-in common-word list is used.
+	// (it is in the Kokoro lexicon, or the novel has a pronunciation for
+	// it), on top of the built-in list of common and short words.
 	Known func(word string) bool
 }
 
 // Text normalizes s for speech. It returns "" when nothing in s should be
 // spoken (a decoration line, a lone kaomoji).
 func Text(s string, o Options) string {
-	s = cleanup(s)
+	s = cleanup(vulgarFractions(s))
+	s = notation(s)
 	s = arrowRe.ReplaceAllString(s, " to ")
 	s = dropDecor(s)
 	s = litrpg(s)
@@ -213,6 +214,7 @@ func litrpg(s string) string {
 		// "Chapter V" and "Fireball III" are numbers; "I" alone never is.
 		return sm[1] + " " + strconv.Itoa(romanVal[sm[2]])
 	})
+	s = standaloneRoman(s)
 	s = rangeDashRe.ReplaceAllString(s, "$1 to $2")
 	s = ratioRe.ReplaceAllString(s, "$1 of $2")
 	s = wordSlash.ReplaceAllString(s, "$1 or $2")
@@ -320,10 +322,13 @@ var acronyms = map[string]string{
 	"MVP": "M V P", "UK": "U K", "USA": "U S A", "US": "U S", "PK": "P K", "CD": "C D", "QTE": "Q T E",
 	"ATM": "A T M", "OK": "okay", "PS": "P S", "GPS": "G P S", "CCTV": "C C T V", "SUV": "S U V",
 	"KO": "K O", "LOL": "L O L", "OMG": "O M G", "IQ": "I Q", "EQ": "E Q", "FPS": "F P S",
+	"FBI": "F B I", "CIA": "C I A", "UN": "U N", "EU": "E U", "POV": "P O V",
+	"RIP": "R I P", "ICU": "I C U", "UFO": "U F O", "AFK": "A F K", "RTS": "R T S",
+	"NATO": "Nato", "NASA": "Nasa",
 }
 
 // mixedAcronyms keep their casing in text: PvP, AoE.
-var mixedAcronyms = map[string]string{"PvP": "P V P", "PvE": "P V E", "AoE": "A O E", "NPCs": "N P Cs", "MPs": "M Ps", "HPs": "H Ps"}
+var mixedAcronyms = map[string]string{"PhD": "P H D", "PvP": "P V P", "PvE": "P V E", "AoE": "A O E", "NPCs": "N P Cs", "MPs": "M Ps", "HPs": "H Ps"}
 
 var wordTok = regexp.MustCompile(`[A-Za-z][A-Za-z']*`)
 
@@ -368,15 +373,58 @@ func caps(s string, o Options) string {
 	if len(words) == 1 && strings.Contains(s, "!") {
 		allShout = true
 	}
+	for i, l := range locs {
+		shouted[i] = shouted[i] || allShout || calledName(s, l[0], l[1])
+		if words[i] == "US" && !shouted[i] {
+			prevWord, next := "", ""
+			if i > 0 {
+				prevWord = strings.ToLower(words[i-1])
+			}
+			if i+1 < len(words) {
+				next = words[i+1]
+			}
+			shouted[i] = !countryUS(prevWord, next)
+		}
+	}
 	var b strings.Builder
 	prev := 0
 	for i, l := range locs {
 		b.WriteString(s[prev:l[0]])
-		b.WriteString(capWord(words[i], shouted[i] || allShout, o))
+		b.WriteString(capWord(words[i], shouted[i], o))
 		prev = l[1]
 	}
 	b.WriteString(s[prev:])
 	return b.String()
+}
+
+// calledName: a capital word shouted at someone, which is a name and not
+// an acronym: "KAI, run!" at the start, or "Watch out, KAI!".
+func calledName(s string, a, b int) bool {
+	w := s[a:b]
+	if len(w) < 3 || len(w) > 4 || !isAllCaps(w) || acronyms[w] != "" || !strings.Contains(s[b:], "!") ||
+		!strings.ContainsAny(w, "AEIOUY") || strings.Trim(w, "AEIOU") == "" {
+		return false
+	}
+	before, after := strings.Trim(s[:a], ` "'`), s[b:]
+	return (before == "" || strings.HasSuffix(before, "!")) && strings.HasPrefix(after, ",") ||
+		strings.HasSuffix(before, ",") && strings.HasPrefix(after, "!")
+}
+
+// countryUS tells the country ("the US", "US soldiers") from "Help US!".
+func countryUS(prev, next string) bool {
+	switch prev {
+	case "the", "a", "an":
+		return true
+	}
+	if next != "" && next[0] >= 'A' && next[0] <= 'Z' && !isAllCaps(next) {
+		return true // "US Army"
+	}
+	switch next {
+	case "dollar", "dollars", "government", "military", "army", "navy", "president", "citizen", "citizens",
+		"soldier", "soldiers", "troops", "states", "base", "market", "economy", "side", "team", "server", "servers":
+		return true
+	}
+	return false
 }
 
 func capWord(w string, shouting bool, o Options) string {
@@ -433,11 +481,16 @@ func repeats(s string, o Options) string {
 			return w
 		}
 		two, one := collapse(rs, 2), collapse(rs, 1)
-		if known(strings.ToLower(one), o) {
+		// Double letters first: "Goood" is "good", not "god". Short cries
+		// keep their usual spelling ("Ahhh" is "Ah").
+		if cries[strings.ToLower(one)] {
 			return one
 		}
 		if known(strings.ToLower(two), o) {
 			return two
+		}
+		if known(strings.ToLower(one), o) {
+			return one
 		}
 		// "AAAAAA" -> "Aah"; a lone vowel pair reads better with an h.
 		lt := strings.ToLower(two)
@@ -447,6 +500,8 @@ func repeats(s string, o Options) string {
 		return two
 	})
 }
+
+var cries = map[string]bool{"ah": true, "eh": true, "ha": true, "hm": true, "oh": true, "ow": true, "uh": true, "um": true}
 
 func collapse(rs []rune, keep int) string {
 	var b strings.Builder
@@ -468,6 +523,9 @@ func collapse(rs []rune, keep int) string {
 
 var (
 	ordinalRe = regexp.MustCompile(`\b(\d{1,9})(st|nd|rd|th)\b`)
+	// A letter stuck to a number is said apart: "3D", "5v5", "A5".
+	numLetter = regexp.MustCompile(`(\d)([A-Za-z])`)
+	letterNum = regexp.MustCompile(`([A-Za-z])(\d)`)
 	clockRe   = regexp.MustCompile(`\b([01]?\d|2[0-3]):([0-5]\d)\b`)
 	yearRe    = regexp.MustCompile(`(?i)\b(in|since|year|of|by|until|before|after|from)\s+(1[5-9]\d\d|20\d\d)\b`)
 	numberRe  = regexp.MustCompile(`\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?`)
@@ -478,6 +536,8 @@ func numbers(s string) string {
 		n, _ := strconv.ParseInt(ordinalRe.FindStringSubmatch(m)[1], 10, 64)
 		return Ordinal(n)
 	})
+	s = numLetter.ReplaceAllString(s, "$1 $2")
+	s = letterNum.ReplaceAllString(s, "$1 $2")
 	s = clockRe.ReplaceAllStringFunc(s, func(m string) string {
 		sm := clockRe.FindStringSubmatch(m)
 		h, _ := strconv.ParseInt(sm[1], 10, 64)

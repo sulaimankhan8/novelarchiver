@@ -32,6 +32,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -127,6 +128,10 @@ final class ChapterPlayer extends SimpleBasePlayer {
     private String dir = "", key = "";
     private boolean complete, ended;
     private int segCount;
+    // ExoPlayer drops the rest of the audio frame it lands in (0.17 s), so a
+    // jump to a sentence aims this much earlier, into the pause before it.
+    private static final long LEAD_MS = 180;
+    private long[] cuts = new long[0]; // where clips start exactly: skips land here
     private long[] segStart = new long[0];
     private int[] segIds = new int[0];
     private String state = "idle", err = "";
@@ -134,12 +139,11 @@ final class ChapterPlayer extends SimpleBasePlayer {
     // Playback.
     private boolean wantPlay, waiting;
     private int pendingSeg = -1;
-    private double rtf; // the device's speed, from Listen.Status
-
-    /** The voice only just keeps up at this speed (an "ahead" phone). */
-    private boolean tight() {
-        return rtf * rate >= 0.8;
-    }
+    // From Listen.Status, for where we are: play now and reach the end
+    // without stopping (listen.PlayThrough), or wait about waitSec; pct of
+    // the chapter is ready.
+    private boolean canPlay;
+    private int waitSec, pct;
     private float rate = 1f;
     private boolean jumped; // an internal jump the session should see as a seek
     private long lastSave;
@@ -212,6 +216,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
             else {
                 pendingSeg = Math.max(0, seg);
                 tryPending();
+                if (pendingSeg >= 0) exo.stop(); // quiet until it's ready
             }
             setWant(play);
             return;
@@ -382,7 +387,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
     @NonNull
     @Override
     protected ListenableFuture<?> handlePrepare() {
-        if (active && exo.getPlaybackState() == STATE_IDLE && exo.getMediaItemCount() > 0) exo.prepare();
+        if (active && pendingSeg < 0 && exo.getPlaybackState() == STATE_IDLE && exo.getMediaItemCount() > 0) exo.prepare();
         return Futures.immediateVoidFuture();
     }
 
@@ -406,7 +411,11 @@ final class ChapterPlayer extends SimpleBasePlayer {
     protected ListenableFuture<?> handleSeek(int mediaItemIndex, long positionMs, int seekCommand) {
         int cur = prev > 0 ? 1 : 0;
         if (mediaItemIndex == cur || mediaItemIndex == C.INDEX_UNSET) {
-            seekWithin(positionMs == C.TIME_UNSET ? 0 : positionMs);
+            long to = positionMs == C.TIME_UNSET ? 0 : positionMs;
+            // The back 15 / forward 30 buttons (lock screen, notification).
+            boolean skip = seekCommand == COMMAND_SEEK_BACK || seekCommand == COMMAND_SEEK_FORWARD;
+            if (skip) to = snap(to, seekCommand == COMMAND_SEEK_BACK);
+            seekWithin(to, skip ? LEAD_MS : 0);
         } else if (mediaItemIndex < cur && prev > 0) {
             start(slug, prev, 0, wantPlay);
         } else if (mediaItemIndex > cur && next > 0) {
@@ -465,8 +474,13 @@ final class ChapterPlayer extends SimpleBasePlayer {
 
     private void resetAudio() {
         blocks.clear();
+        cuts = new long[0];
         segStart = new long[0];
         segIds = new int[0];
+        // Stopped, ExoPlayer stays quiet as blocks are added, until
+        // tryPending prepares it. (Otherwise it read the first blocks aloud
+        // while the player still said "Preparing", then started over.)
+        exo.stop();
         exo.clearMediaItems();
         dir = "";
         key = "";
@@ -478,6 +492,9 @@ final class ChapterPlayer extends SimpleBasePlayer {
         waiting = false;
         pendingSeg = -1;
         jumped = true;
+        canPlay = false;
+        waitSec = 0;
+        pct = 0;
     }
 
     private final Runnable pollRun = this::poll;
@@ -492,8 +509,10 @@ final class ChapterPlayer extends SimpleBasePlayer {
         final int g = gen;
         final String s = slug;
         final int n = ch;
+        final long pos = absMs();
+        final int r100 = Math.round(rate * 100);
         io.execute(() -> {
-            String j = call("Listen.Status", new JSONArray().put(s).put(n));
+            String j = call("Listen.Status", new JSONArray().put(s).put(n).put(pos).put(r100));
             main.post(() -> {
                 if (g == gen && active) onStatus(j);
             });
@@ -511,7 +530,9 @@ final class ChapterPlayer extends SimpleBasePlayer {
             JSONObject o = new JSONObject(j);
             state = o.optString("state", "error");
             err = o.optString("error", "");
-            rtf = o.optDouble("rtf", 0);
+            canPlay = o.optBoolean("play", true);
+            waitSec = o.optInt("waitSec", 0);
+            pct = o.optInt("pct", 0);
             if (state.equals("novoice") || state.equals("notext") || state.equals("error")) {
                 if (state.equals("novoice")) err = "Listening needs the Phonon voice, which isn't installed yet.";
                 setWant(false);
@@ -525,7 +546,9 @@ final class ChapterPlayer extends SimpleBasePlayer {
                     // Re-rendered (settings changed): carry on from the same sentence.
                     int at = segAt(absMs());
                     blocks.clear();
+                    exo.stop(); // as in resetAudio
                     exo.clearMediaItems();
+                    cuts = new long[0];
                     segStart = new long[0];
                     segIds = new int[0];
                     pendingSeg = Math.max(0, at);
@@ -551,16 +574,14 @@ final class ChapterPlayer extends SimpleBasePlayer {
                     rebuildTimeline(bs);
                 }
             }
-            if (exo.getPlaybackState() == STATE_IDLE && exo.getMediaItemCount() > 0) exo.prepare();
+            if (pendingSeg < 0 && exo.getPlaybackState() == STATE_IDLE && exo.getMediaItemCount() > 0) exo.prepare();
             if (pendingSeg >= 0) {
                 tryPending();
             } else if (waiting) {
                 int nb = exo.getCurrentMediaItemIndex() + 1;
-                // On a phone that only just keeps up, wait for a cushion
-                // instead of stopping again at every block.
-                boolean cushion = complete || !tight()
-                        || nb < blocks.size() && renderedMs() - blocks.get(nb).startMs >= 15_000;
-                if (nb < blocks.size() && cushion) {
+                // Go on only once the rest of the chapter will be ready in
+                // time, so it waits once instead of at every block.
+                if (nb < blocks.size() && (complete || canPlay)) {
                     waiting = false;
                     exo.seekTo(nb, 0);
                 } else if (complete) {
@@ -578,6 +599,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
 
     private void rebuildTimeline(JSONArray bs) throws Exception {
         Map<Integer, Long> start = new HashMap<>();
+        List<Long> exact = new ArrayList<>();
         for (int i = 0; i < bs.length(); i++) {
             JSONObject x = bs.getJSONObject(i);
             long base = x.getLong("startMs");
@@ -586,10 +608,14 @@ final class ChapterPlayer extends SimpleBasePlayer {
                 JSONObject s = segs.getJSONObject(k);
                 int id = s.getInt("id");
                 long t = base + s.getLong("start");
+                if (!s.optBoolean("est")) exact.add(t);
                 Long had = start.get(id);
                 if (had == null || t < had) start.put(id, t);
             }
         }
+        cuts = new long[exact.size()];
+        for (int i = 0; i < cuts.length; i++) cuts[i] = exact.get(i);
+        Arrays.sort(cuts);
         List<Map.Entry<Integer, Long>> es = new ArrayList<>(start.entrySet());
         es.sort((a, b) -> Long.compare(a.getValue(), b.getValue()));
         segStart = new long[es.size()];
@@ -672,19 +698,43 @@ final class ChapterPlayer extends SimpleBasePlayer {
             t = 0L;
         }
         int b = blockAt(t);
-        // At high speeds playback can outrun the voice early in a chapter:
-        // start once a few blocks are ready past this point.
-        if (!complete && wantPlay && rate > 1.25f && blocks.size() - b < 3) return;
-        // A phone that only just keeps up starts once about 30 s is ready.
-        if (!complete && wantPlay && tight() && renderedMs() - t < 30_000) return;
+        // Start once the rest of the chapter will be ready before playback
+        // gets there (at this speed, on this device): one wait, no stops.
+        if (!complete && wantPlay && !canPlay) return;
         pendingSeg = -1;
         waiting = false;
-        exo.seekTo(b, Math.max(0, t - blocks.get(b).startMs));
+        exo.seekTo(b, Math.max(0, t - LEAD_MS - blocks.get(b).startMs));
         if (exo.getPlaybackState() == STATE_IDLE) exo.prepare();
         jumped = true;
     }
 
-    private void seekWithin(long ms) {
+    /** Back 15 s or forward 30 s, landing where a sentence starts. */
+    void skip(long deltaMs) {
+        seekWithin(snap(absMs() + deltaMs, deltaMs < 0), LEAD_MS);
+    }
+
+    /**
+     * Where a skip to ms lands: a sentence's start, never the middle of a
+     * word. Back goes to the start of the sentence there; forward to the
+     * start nearest it, always ahead of where we are.
+     */
+    private long snap(long ms, boolean back) {
+        long at = absMs(), before = -1, after = -1;
+        for (long c : cuts) {
+            if (c > ms) {
+                after = c;
+                break;
+            }
+            if (back || c > at + 1000) before = c;
+        }
+        if (back) return Math.max(0, before);
+        if (before < 0 && after < 0) return ms; // nothing more is ready
+        if (before < 0) return after;
+        return after < 0 || ms - before <= after - ms ? before : after;
+    }
+
+    /** Plays from ms, starting up to lead earlier (within the same file). */
+    private void seekWithin(long ms, long lead) {
         if (blocks.isEmpty()) return;
         justFinished = false;
         ms = Math.max(0, Math.min(ms, renderedMs() - 250));
@@ -692,7 +742,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
         pendingSeg = -1;
         waiting = false;
         ended = false;
-        exo.seekTo(b, ms - blocks.get(b).startMs);
+        exo.seekTo(b, Math.max(0, ms - lead - blocks.get(b).startMs));
         if (exo.getPlaybackState() == STATE_IDLE) exo.prepare();
         changed();
     }
@@ -872,6 +922,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
                         .put("complete", complete).put("ended", ended)
                         .put("playing", exo.isPlaying()).put("want", wantPlay)
                         .put("waiting", wantPlay && (waiting || pendingSeg >= 0 || blocks.isEmpty()))
+                        .put("pct", pct).put("waitSec", waitSec)
                         .put("seg", pendingSeg >= 0 ? pendingSeg : segAt(ms))
                         .put("segStart", segSpan(ms)[0]).put("segEnd", segSpan(ms)[1])
                         .put("state", state).put("err", err).put("notice", notice);

@@ -13,7 +13,6 @@ import (
 	"novelarchiver/internal/audio"
 	"novelarchiver/internal/library"
 	"novelarchiver/internal/narrate"
-	"novelarchiver/internal/narrate/normalize"
 	"novelarchiver/internal/voicepack"
 )
 
@@ -191,7 +190,7 @@ func (r *Renderer) characters(b *library.Book, around int) map[string]*Character
 			c.Lines++
 			names[k][name]++
 			if c.Sample == "" {
-				for _, p := range narrate.SplitQuoted(seg, "", normalize.Options{}) {
+				for _, p := range narrate.SplitQuoted(seg, "", r.normOpts(b.Slug)) {
 					if p.Kind == narrate.KindDialogue && len([]rune(p.Text)) >= 20 && len([]rune(p.Text)) <= 160 {
 						c.Sample = p.Text
 						break
@@ -210,7 +209,7 @@ func (r *Renderer) characters(b *library.Book, around int) map[string]*Character
 			}
 			k := charKey(name)
 			var outside []string
-			for _, p := range narrate.SplitQuoted(seg, "", normalize.Options{}) {
+			for _, p := range narrate.SplitQuoted(seg, "", r.normOpts(b.Slug)) {
 				if p.Kind != narrate.KindDialogue {
 					outside = append(outside, p.Text)
 				}
@@ -369,23 +368,35 @@ func (r *Renderer) castPlan(b *library.Book, orig *narrate.Script, pl *planned) 
 			}
 		}
 	case CastFull:
-		who := narrate.Attribute(orig)
+		who := narrate.Speakers(orig)
 		if len(who) == 0 {
 			return
 		}
 		cast := r.castFor(b.Slug)
+		speaker := func(name string) string {
+			k := charKey(name)
+			if k == "" {
+				return ""
+			}
+			if e, ok := cast[k]; ok {
+				k = e.Key // an alias
+			}
+			return charPrefix + k
+		}
 		var segs []narrate.Segment
 		for _, seg := range pl.script.Segments {
-			name, ok := who[seg.ID]
+			names, ok := who[seg.ID]
 			if !ok {
 				segs = append(segs, seg)
 				continue
 			}
-			k := charKey(name)
-			if e, ok := cast[k]; ok {
-				k = e.Key // an alias
-			}
-			segs = append(segs, narrate.SplitQuoted(seg, charPrefix+k, normalize.Options{})...)
+			// Each quote its own speaker; the tags and beats the narrator's.
+			segs = append(segs, narrate.SplitQuotedAs(seg, func(q int) string {
+				if q < len(names) && names[q] != "" {
+					return speaker(names[q])
+				}
+				return ""
+			}, r.normOpts(b.Slug))...)
 		}
 		pl.script.Segments = segs
 	}

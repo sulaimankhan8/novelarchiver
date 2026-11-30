@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,6 +29,18 @@ type Status struct {
 	// "ahead" device wait for about 30 s of audio before starting.
 	Tier string  `json:"tier,omitempty"`
 	RTF  float64 `json:"rtf,omitempty"`
+	// While the chapter renders: how fast it's being made (seconds of audio
+	// per second, lately; 0 = not known yet) and its whole length,
+	// estimated. A player starts once the rest will be ready in time.
+	Speed float64 `json:"speed,omitempty"`
+	EstMs int     `json:"estMs,omitempty"`
+	// From where the player is (StatusAt): Play says playback can start or
+	// carry on now and reach the chapter's end without stopping; otherwise
+	// WaitSec is about how long until it can (0: not known yet). Pct is
+	// how much of the chapter is ready.
+	Play    bool `json:"play"`
+	WaitSec int  `json:"waitSec,omitempty"`
+	Pct     int  `json:"pct,omitempty"`
 }
 
 // Service renders the chapter being listened to, then the next one, one at
@@ -407,10 +420,83 @@ func (s *Service) Maintain() {
 
 // Status reports a chapter's render state and the blocks written so far.
 func (s *Service) Status(slug string, ch int) Status {
+	return s.StatusAt(slug, ch, 0, 1)
+}
+
+// StatusAt is Status for a player at posMs into the chapter, playing at
+// rate: it also says whether to play now (see PlayThrough).
+func (s *Service) StatusAt(slug string, ch int, posMs int, rate float64) Status {
 	st := s.status(slug, ch)
+	if c := st.Chapter; c != nil && st.State == "ready" && c.Audio < audioFormat {
+		// Before a player gets the files: make sure it can seek in them.
+		s.mu.Lock()
+		r := s.r
+		s.mu.Unlock()
+		if r != nil {
+			if fixed := r.repair(slug, ch); fixed != nil {
+				st.Chapter = fixed
+			}
+		}
+	}
 	d := s.CurrentSpeed()
 	st.Tier, st.RTF = d.Tier, d.RTF
+	if c := st.Chapter; c != nil {
+		speed := st.Speed
+		if speed <= 0 && d.RTF > 0 {
+			speed = 1 / d.RTF
+		}
+		st.Play, st.WaitSec = PlayThrough(posMs, c.DurationMs, st.EstMs, len(c.Blocks), speed, rate,
+			c.Complete && st.State == "ready")
+		total := st.EstMs
+		if c.Complete || total < c.DurationMs {
+			total = c.DurationMs
+		}
+		if total > 0 {
+			st.Pct = min(100, c.DurationMs*100/total)
+		}
+	}
 	return st
+}
+
+// PlayThrough decides whether playback at posMs can go now and reach the
+// chapter's end without stopping. readyMs of about estMs is made, in
+// blocks files; the rest is being made at speed seconds of audio per
+// second, and played at rate. If it can't, waitSec is about how long until
+// it can (0: not known yet).
+//
+// A block plays only once it's whole, so every block still to come must be
+// finished before playback reaches the end of the one before it: the next
+// one (early blocks are short, so little is ready) as much as the last.
+// Starting every time a little is ready (as before) meant stopping again
+// and again on a phone that only just keeps up; this waits once, then
+// plays straight through.
+func PlayThrough(posMs, readyMs, estMs, blocks int, speed, rate float64, complete bool) (play bool, waitSec int) {
+	if complete {
+		return true, 0
+	}
+	if rate <= 0 {
+		rate = 1
+	}
+	ahead := readyMs - posMs
+	if speed <= 0 || estMs <= 0 {
+		// Nothing to go on yet (the first seconds on a new device).
+		return ahead >= 10000, 0
+	}
+	v := speed * 0.85                                        // a margin: speed varies
+	total := math.Max(float64(estMs)*1.05, float64(readyMs)) // and so does the estimate
+	ready := float64(readyMs)
+	made, late := 0.0, 0.0 // seconds from now
+	for k := blocks; ready < total; k++ {
+		size := math.Min(float64(blockTargetMs(k)+blockOverMs), total-ready)
+		made += size / 1000 / v
+		heard := (ready - float64(posMs)) / 1000 / rate // when playback needs it
+		late = math.Max(late, made-heard)
+		ready += size
+	}
+	if late <= 0 && ahead >= 1500 {
+		return true, 0
+	}
+	return false, max(1, int(math.Ceil(late)))
 }
 
 func (s *Service) status(slug string, ch int) Status {
@@ -427,7 +513,9 @@ func (s *Service) status(slug string, ch int) Status {
 		return Status{State: "error", Error: e}
 	}
 	if s.running != nil && s.running.id() == j {
-		return Status{State: "rendering", Chapter: s.r.Live(slug, ch)}
+		st := Status{State: "rendering", Chapter: s.r.Live(slug, ch)}
+		st.Speed, st.EstMs = s.r.LiveStats(slug, ch)
+		return st
 	}
 	if s.isFresh(j) {
 		c, _ := s.r.Load(slug, ch)

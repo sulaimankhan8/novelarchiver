@@ -30,6 +30,7 @@ import (
 	"novelarchiver/internal/library"
 	"novelarchiver/internal/narrate"
 	"novelarchiver/internal/narrate/lexicon"
+	"novelarchiver/internal/narrate/normalize"
 	"novelarchiver/internal/tts"
 )
 
@@ -93,11 +94,18 @@ type Renderer struct {
 
 	mu sync.Mutex // one render at a time per renderer (the engine is serial)
 
+	// filesMu keeps a repair of a finished chapter's files and a new render
+	// of it apart.
+	filesMu    sync.Mutex
+	unrepaired map[string]bool // chapters that couldn't be repaired
+
 	cfgMu sync.Mutex // Config may change (Settings) while a render runs
 
-	liveMu sync.Mutex
-	live   *Chapter // a copy of the chapter being rendered, for status polls
-	liveID string
+	liveMu    sync.Mutex
+	live      *Chapter // a copy of the chapter being rendered, for status polls
+	liveID    string
+	liveSpeed float64 // seconds of audio made per second, lately (0: not known yet)
+	liveEstMs int     // the whole chapter's length, estimated from its text
 
 	earlier earlierCache // scripts of earlier chapters (status sheets, notes)
 	stats   castStats    // who speaks in each novel (cast.go)
@@ -119,11 +127,29 @@ func (r *Renderer) Live(slug string, ch int) *Chapter {
 	return &c
 }
 
+// LiveStats is how fast the chapter being rendered is being made (seconds
+// of audio per second; 0 when not known yet) and how long it will be in
+// all (estimated; 0 when not known).
+func (r *Renderer) LiveStats(slug string, ch int) (speed float64, estMs int) {
+	r.liveMu.Lock()
+	defer r.liveMu.Unlock()
+	if r.live == nil || r.liveID != fmt.Sprint(slug, "/", ch) {
+		return 0, 0
+	}
+	return r.liveSpeed, r.liveEstMs
+}
+
+func (r *Renderer) setStats(speed float64, estMs int) {
+	r.liveMu.Lock()
+	r.liveSpeed, r.liveEstMs = speed, estMs
+	r.liveMu.Unlock()
+}
+
 func (r *Renderer) setLive(slug string, ch int, c *Chapter) {
 	r.liveMu.Lock()
 	defer r.liveMu.Unlock()
 	if c == nil {
-		r.live, r.liveID = nil, ""
+		r.live, r.liveID, r.liveSpeed, r.liveEstMs = nil, "", 0, 0
 		return
 	}
 	cp := *c
@@ -137,6 +163,10 @@ type SegTime struct {
 	ID    int `json:"id"`
 	Start int `json:"start"`
 	End   int `json:"end"`
+	// Est: Start is an estimate (a short sentence spoken in one clip with
+	// the one before it). The others are exact, just after a pause, so
+	// skips land on them and never in the middle of a word.
+	Est bool `json:"est,omitempty"`
 }
 
 // Block is one audio file of a chapter.
@@ -158,7 +188,15 @@ type Chapter struct {
 	DurationMs int     `json:"durationMs"`
 	Complete   bool    `json:"complete"`
 	Segments   int     `json:"segments"`
+	// Audio is how the block files are written (audioFormat). Older ones
+	// are repaired when the chapter is next listened to (Renderer.repair).
+	Audio int `json:"audio,omitempty"`
 }
+
+// audioFormat 2: every FLAC frame says its sample rate, and files have a
+// seek table. Android can't seek in older files: no sound until the next
+// block.
+const audioFormat = 2
 
 // Progress reports one finished block and how long the chapter has taken.
 type Progress struct {
@@ -201,12 +239,27 @@ func (r *Renderer) Script(b *library.Book, ch int) (*narrate.Script, error) {
 			title = c.Title
 		}
 	}
-	s, err := narrate.Build(body, narrate.Options{Chapter: ch, Title: title})
+	s, err := narrate.Build(body, narrate.Options{Chapter: ch, Title: title, Normalize: r.normOpts(b.Slug)})
 	if err != nil {
 		return nil, err
 	}
 	s.SourceHash = narrate.HashSource(body)
 	return s, nil
+}
+
+// normOpts is how chapter text is cleaned for the voice: the same for a
+// whole chapter and for the quotes cut from it in full cast. A word the
+// novel has a pronunciation for is never spelled out: shouted, "KAI" is
+// still Kai.
+func (r *Renderer) normOpts(slug string) normalize.Options {
+	g := r.glossaryFor(slug)
+	if g == nil {
+		return normalize.Options{}
+	}
+	return normalize.Options{Known: func(w string) bool {
+		_, ok := g.Lookup(w)
+		return ok
+	}}
 }
 
 // Load returns a chapter's blocks.json, if one has been written.
@@ -220,6 +273,61 @@ func (r *Renderer) Load(slug string, ch int) (*Chapter, error) {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// repair brings a finished chapter's older audio files up to audioFormat,
+// without making or changing any sound, and returns its blocks.json (nil
+// if there was nothing to do or it failed).
+func (r *Renderer) repair(slug string, ch int) *Chapter {
+	r.filesMu.Lock()
+	defer r.filesMu.Unlock()
+	id := fmt.Sprint(slug, "/", ch)
+	c, err := r.Load(slug, ch)
+	if err != nil || !c.Complete || c.Audio >= audioFormat || r.unrepaired[id] {
+		return nil
+	}
+	dir := r.ChapterDir(slug, ch)
+	for _, bl := range c.Blocks {
+		if !strings.HasSuffix(bl.File, ".flac") {
+			continue // WAV, from before FLAC
+		}
+		if err = repairFile(filepath.Join(dir, bl.File)); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		c.Audio = audioFormat
+		err = writeJSON(filepath.Join(dir, "blocks.json"), c)
+	}
+	if err != nil { // it still plays; try again next time the app starts
+		if r.unrepaired == nil {
+			r.unrepaired = map[string]bool{}
+		}
+		r.unrepaired[id] = true
+		return nil
+	}
+	return c
+}
+
+func repairFile(path string) error {
+	old, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	data, err := audio.RepairFLAC(old)
+	if err != nil || len(data) == len(old) {
+		return err
+	}
+	// Never leave half a file behind.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // key identifies what a chapter's audio is made from: the planned script
@@ -292,11 +400,13 @@ func (r *Renderer) Fresh(slug string, ch int) bool {
 }
 
 // blockTargetMs is how long block i should be: short first blocks so
-// playback starts at once, then longer ones that are cheap to queue.
+// playback starts at once, then steady ones.
 func blockTargetMs(i int) int {
-	// Each block must be rendered before playback reaches it. Phonon renders
-	// about 3x faster than real time, so growing gently keeps ahead from
-	// the first second.
+	// A block plays only once it's whole, so on a device that only just
+	// keeps up, the player has to wait for a whole block's worth of work
+	// ahead: blocks stay at about 15 s (they were 45 s, which on a phone
+	// meant stopping every block). Phonon on a PC renders about 3x faster
+	// than real time, so the short start keeps ahead from the first second.
 	switch i {
 	case 0:
 		return 0 // just the first unit
@@ -304,11 +414,15 @@ func blockTargetMs(i int) int {
 		return 3000
 	case 2:
 		return 8000
-	case 3:
-		return 20000
 	}
-	return 45000
+	return steadyBlockMs
 }
+
+const steadyBlockMs = 15000
+
+// blockOverMs is how far blocks run past their target: they end with a
+// whole clip (on a phone, 8 s blocks came out at 15 s and 15 s ones at 17).
+const blockOverMs = 6000
 
 // Render renders chapter ch of a book (skipping work already cached) and
 // calls onBlock as each block is written, so playback can start before the
@@ -352,15 +466,31 @@ func (r *Renderer) Render(ctx context.Context, slug string, ch int, onBlock func
 	}
 	// Blocks in the folder are from an older render; clips are kept, since
 	// a cancelled render of the same text can reuse them.
+	r.filesMu.Lock()
 	clearBlocks(dir)
+	r.filesMu.Unlock()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
 	rate := r.Engine.SampleRate()
-	out := &Chapter{Version: Version, Key: key, Chapter: ch, Title: s.Title, Segments: len(pl.script.Segments)}
+	out := &Chapter{Version: Version, Key: key, Chapter: ch, Title: s.Title, Segments: len(pl.script.Segments), Audio: audioFormat}
 	r.setLive(slug, ch, out)
 	defer r.setLive(slug, ch, nil)
 	units := withChimes(narrate.Units(pl.script, 0, narrate.DefaultChunk), pl.chimes, cfg.Policy.withDefaults().Chime)
+
+	// How fast the chapter is really made (synthesis, mixing, saving, and
+	// the extra voices of full cast), over the last few blocks that needed
+	// the voice; and how long it will be, from how much of its text is done.
+	totalChars, doneChars := 0, 0
+	for _, u := range units {
+		totalChars += len([]rune(u.Text))
+	}
+	type took struct {
+		wall  time.Duration
+		audio int
+	}
+	var recent []took
+	blockStart, blockSynth := time.Now(), false
 
 	var pending []narrate.Unit
 	var parts []audio.Part
@@ -373,6 +503,28 @@ func (r *Renderer) Render(ctx context.Context, slug string, ch int, onBlock func
 		if err != nil {
 			return err
 		}
+		if blockSynth { // blocks of saved clips say nothing about speed
+			recent = append(recent, took{time.Since(blockStart), bl.DurationMs})
+			if len(recent) > 4 {
+				recent = recent[1:]
+			}
+		}
+		speed := 0.0
+		var wall time.Duration
+		ms := 0
+		for _, t := range recent {
+			wall += t.wall
+			ms += t.audio
+		}
+		if wall > 0 && ms >= 4000 {
+			speed = float64(ms) / 1000 / wall.Seconds()
+		}
+		est := 0
+		if doneChars > 0 && totalChars > 0 {
+			est = out.DurationMs * totalChars / doneChars
+		}
+		r.setStats(speed, est)
+		blockStart, blockSynth = time.Now(), false
 		if err := writeJSON(filepath.Join(dir, "blocks.json"), out); err != nil {
 			return err
 		}
@@ -399,15 +551,18 @@ func (r *Renderer) Render(ctx context.Context, slug string, ch int, onBlock func
 				text = gloss.Respell(text)
 			}
 			var err error
-			pcm, err = r.clip(ctx, slug, ch, voice, text)
+			var made bool
+			pcm, made, err = r.clip(ctx, slug, ch, voice, text)
 			if err != nil {
 				return out, fmt.Errorf("speaking %q: %w", clipText(text), err)
 			}
+			blockSynth = blockSynth || made
 			if u.Speaker == narrate.SpeakerSystem {
 				preset = cfg.SystemPreset
 			}
 		}
 		pause := DefaultPauses[u.Pause] // the mixer scales it by PauseFactor
+		doneChars += len([]rune(u.Text))
 		pending = append(pending, u)
 		parts = append(parts, audio.Part{PCM: pcm, GainDB: cfg.GainDB[voice], Preset: preset, PauseMs: pause})
 		pendingMs += len(pcm)*1000/rate + pause
@@ -443,18 +598,18 @@ func clearBlocks(dir string) {
 	}
 }
 
-// clip synthesizes one unit, or loads it from the clip cache.
-func (r *Renderer) clip(ctx context.Context, slug string, ch int, voice, text string) ([]float32, error) {
+// clip synthesizes one unit (made: true), or loads it from the clip cache.
+func (r *Renderer) clip(ctx context.Context, slug string, ch int, voice, text string) (pcm []float32, made bool, err error) {
 	h := sha256.Sum256([]byte(r.Engine.Name() + "\x00" + r.Engine.Version() + "\x00" + voice + "\x00" + text))
 	key := hex.EncodeToString(h[:10])
 	p := r.clipPath(slug, ch, key)
 	if pcm, err := audio.ReadRaw16(p); err == nil && len(pcm) > 0 {
-		return pcm, nil
+		return pcm, false, nil
 	}
 	t0 := time.Now()
 	a, err := r.Engine.Speak(ctx, voice, text)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if r.OnSpeak != nil && r.Engine.SampleRate() > 0 {
 		r.OnSpeak(time.Since(t0), float64(len(a.PCM))/float64(r.Engine.SampleRate()))
@@ -462,7 +617,7 @@ func (r *Renderer) clip(ctx context.Context, slug string, ch int, voice, text st
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err == nil {
 		_ = audio.WriteRaw16(p, a.PCM)
 	}
-	return a.PCM, nil
+	return a.PCM, true, nil
 }
 
 func (r *Renderer) writeBlock(dir string, out *Chapter, units []narrate.Unit, parts []audio.Part, rate int) (Block, error) {
@@ -487,7 +642,7 @@ func (r *Renderer) writeBlock(dir string, out *Chapter, units []narrate.Unit, pa
 			if j < len(u.Segs)-1 && total > 0 {
 				segEnd = pos + (end-start)*u.Weights[j]/total
 			}
-			bl.Segs = append(bl.Segs, SegTime{ID: id, Start: toMs(pos), End: toMs(segEnd)})
+			bl.Segs = append(bl.Segs, SegTime{ID: id, Start: toMs(pos), End: toMs(segEnd), Est: j > 0})
 			pos = segEnd
 		}
 	}

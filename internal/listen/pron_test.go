@@ -54,3 +54,37 @@ func TestPronunciationOnlyTouchesChaptersWithTheTerm(t *testing.T) {
 		t.Error("an empty term was accepted")
 	}
 }
+
+// A name with a pronunciation is never spelled out, so a shouted "KAI" gets
+// it too, in the narration and in a quote cut out for full cast.
+func TestShoutedNameKeepsItsPronunciation(t *testing.T) {
+	st, r, eng := setup(t)
+	_ = st.WriteChapter("demo", 1, `<p>"Where is KAI now?" Leila said.</p>`)
+	s := NewService(st, r.Config)
+	s.SetEngine(eng)
+	defer s.Close()
+	s.r.Config.Cast = CastFull
+	said := func() string {
+		b, _ := st.Load("demo")
+		script, err := s.r.Script(b, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := ""
+		for _, sg := range s.r.plan(b, script, Policy{}).script.Segments {
+			if sg.Speaker == charPrefix+"leila" {
+				out += s.r.glossaryFor("demo").Respell(sg.Spoken)
+			}
+		}
+		return out
+	}
+	if got := said(); got != "Where is K A I now?" {
+		t.Errorf("without a pronunciation: %q", got)
+	}
+	if _, err := s.SavePronunciation("demo", "Kai", "kye"); err != nil {
+		t.Fatal(err)
+	}
+	if got := said(); got != "Where is kye now?" {
+		t.Errorf("with one: %q", got)
+	}
+}

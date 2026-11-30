@@ -92,7 +92,11 @@ func (h *Handler) listenRoute(w http.ResponseWriter, r *http.Request, b *library
 	switch {
 	case what == "":
 		h.Listen.Want(b.Slug, n)
-		writeJSON(w, h.Listen.Status(b.Slug, n))
+		// ?pos=<ms>&rate=<speed>: where the player is, so the status can
+		// say whether to play now (listen.PlayThrough).
+		pos, _ := strconv.Atoi(r.URL.Query().Get("pos"))
+		rate, _ := strconv.ParseFloat(r.URL.Query().Get("rate"), 64)
+		writeJSON(w, h.Listen.StatusAt(b.Slug, n, pos, rate))
 	case what == "script":
 		s, err := h.Listen.Script(b.Slug, n)
 		if err != nil {

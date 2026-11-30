@@ -175,10 +175,14 @@ func (c *Core) callListen(method string, str func(int) string, num func(int) int
 		return nil, errNoListen, true
 	}
 	switch method {
-	case "Listen.Status": // [slug, chapter]: render it (and the next) and report
+	case "Listen.Status": // [slug, chapter, posMs, rate*100]: render it (and the next) and report
 		slug, n := str(0), num(1)
 		c.listen.Want(slug, n)
-		out := nativeStatus{Status: c.listen.Status(slug, n)}
+		rate := 1.0
+		if r := num(3); r > 0 {
+			rate = float64(r) / 100
+		}
+		out := nativeStatus{Status: c.listen.StatusAt(slug, n, num(2), rate)}
 		if ch := out.Chapter; ch != nil && len(ch.Blocks) > 0 {
 			if p, err := c.listen.BlockPath(slug, n, ch.Blocks[0].File); err == nil {
 				out.Dir = filepath.Dir(p)

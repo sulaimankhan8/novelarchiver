@@ -478,7 +478,7 @@ public class NovelBridge implements Events {
 
     @JavascriptInterface
     public void listenSkip(double deltaMs) {
-        onPlayer(p -> p.seekTo(Math.max(0, p.getCurrentPosition() + (long) deltaMs)));
+        onPlayer(p -> p.skip((long) deltaMs));
     }
 
     @JavascriptInterface
