@@ -18,7 +18,7 @@ param(
     [string]$Commit = "45432e010d37f3d8aede95022718d7b0c3da4aca",
     [string]$Cpu = "x86-64-v3",
     [string]$Release = "",
-    [string]$Repo = "sulaimankhan8/scrapingNovelsCauseUnemployed"
+    [string]$Repo = "sulaimankhan8/novelarchiver"
 )
 # Native tools (git, cargo) write progress to stderr, which Windows PowerShell
 # would turn into terminating errors under "Stop"; exit codes are checked

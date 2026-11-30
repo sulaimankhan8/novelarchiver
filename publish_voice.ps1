@@ -5,7 +5,9 @@
 #
 # The release is a pre-release with --latest=false: a download page linking to
 # releases/latest/download/InkShelfs.exe must keep pointing at the app. Its tag
-# points at the current branch (or -Target).
+# points at the public repo's testing branch (or -Target), which has the voice
+# program's source but none of the development repo's private files. Push that
+# branch first.
 #
 #   .\build_voice.ps1 -Release voice-1   # build and pin
 #   git commit internal\voicepack\voicehost-win-x64.json
@@ -33,7 +35,7 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host "Release $tag exists: uploading (replacing files with the same names)..." -ForegroundColor Cyan
     gh release upload $tag @paths --repo $repo --clobber
 } else {
-    if (-not $Target) { $Target = (git rev-parse --abbrev-ref HEAD).Trim() }
+    if (-not $Target) { $Target = "testing" }
     Write-Host "Creating pre-release $tag on $Target (not marked latest)..." -ForegroundColor Cyan
     gh release create $tag @paths --repo $repo --target $Target --prerelease --latest=false --title "InkShelfs voice program ($tag)" `
         --notes "The voice program InkShelfs downloads for listen mode (Settings > Listening). Not needed separately: the app fetches and verifies these files itself. Phonon runtime: xn-ptts (MIT OR Apache-2.0)."

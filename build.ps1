@@ -39,9 +39,12 @@ Write-Host "[OK] Using Wails CLI: $wailsCmd" -ForegroundColor Green
 Write-Host ""
 Write-Host "[BUILD] Compiling desktop binary with Wails..." -ForegroundColor Cyan
 
-& $wailsCmd build -clean
+# -trimpath leaves this computer's folders (and user name) out of the file.
+& $wailsCmd build -clean -trimpath
 
 if ($LASTEXITCODE -eq 0 -and (Test-Path "build\bin\InkShelfs.exe")) {
+    & "$PSScriptRoot\check_no_paths.ps1" "build\bin\InkShelfs.exe"
+    if ($LASTEXITCODE -ne 0) { exit 1 }
     Copy-Item "build\bin\InkShelfs.exe" "InkShelfs.exe" -Force
     $size = (Get-Item "InkShelfs.exe").Length
     $sizeMb = [math]::Round($size / 1MB, 2)

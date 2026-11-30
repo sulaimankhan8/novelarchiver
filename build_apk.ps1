@@ -78,6 +78,13 @@ if (-not $NoVoice) {
     # 16 KB pages (Android 15+), and the ARMv8.2 features 64-bit phones of
     # the last several years have (as xn-ptts' own android/build.sh).
     $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = "-C strip=symbols -C link-arg=-Wl,-z,max-page-size=16384 -C target-cpu=generic -C target-feature=+dotprod,+fp16"
+    # Leave this computer's folders (and user name) out of the library. The
+    # flags are split at spaces, so a folder with one in it can't be listed;
+    # check_no_paths.ps1 then stops a release.
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+    foreach ($map in @(@($cargoHome, "cargo"), @($XnPtts, "xn-ptts"))) {
+        if ($map[0] -notmatch '\s') { $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS += " --remap-path-prefix=$($map[0])=$($map[1])" }
+    }
     Write-Host "[BUILD] Phonon runtime for arm64-v8a (cargo)..." -ForegroundColor Cyan
     & $cargo build --release -p ptts-ffi --target aarch64-linux-android 2>&1 | Where-Object { "$_" -notmatch "^\s+Compiling" } | Out-Host
     $ok = $LASTEXITCODE -eq 0
@@ -110,8 +117,25 @@ if ($Release) {
 }
 Write-Host "[BUILD] Go core for $targets (gomobile bind)..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force "android\app\libs" | Out-Null
-& $gomobile bind -target="$targets" -androidapi 24 -tags="$goTags" -ldflags="$ldflags" -javapkg com.novelarchiver.core -o android\app\libs\core.aar ./mobile
-if ($LASTEXITCODE -ne 0) {
+# Even with -trimpath, Go's build details name the folder gomobile links the
+# project from. Bind from a temporary drive letter for the parent folder, so
+# that is "Z:\scrapoing" and not a folder with the user's name.
+$drive = [char[]]"ZYXWVUTSRQPONML" | ForEach-Object { "${_}:" } | Where-Object { -not (Test-Path "$_\") } | Select-Object -First 1
+$here = $PSScriptRoot
+if ($drive) {
+    subst $drive (Split-Path $PSScriptRoot)
+    $mapped = "$drive\$(Split-Path $PSScriptRoot -Leaf)"
+    if ($LASTEXITCODE -eq 0 -and (Test-Path "$mapped\go.mod")) { $here = $mapped }
+}
+try {
+    Push-Location $here
+    & $gomobile bind -trimpath -target="$targets" -androidapi 24 -tags="$goTags" -ldflags="$ldflags" -javapkg com.novelarchiver.core -o android\app\libs\core.aar ./mobile
+    $bound = $LASTEXITCODE
+} finally {
+    Pop-Location
+    if ($here -ne $PSScriptRoot) { subst $drive /D }
+}
+if ($bound -ne 0) {
     Write-Host "[ERROR] gomobile bind failed!" -ForegroundColor Red
     exit 1
 }
@@ -140,6 +164,10 @@ Write-Host "[BUILD] Android APK ($task)..." -ForegroundColor Cyan
 & $gradleBat -p android $task @extra
 
 if ($LASTEXITCODE -eq 0 -and (Test-Path $apk)) {
+    if ($Release) {
+        & "$PSScriptRoot\check_no_paths.ps1" $apk
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+    }
     Copy-Item $apk $out -Force
     # Android 15+ needs 64-bit native libraries aligned to 16 KB pages.
     $readelf = Get-ChildItem "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt" -Recurse -Filter llvm-readelf.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName

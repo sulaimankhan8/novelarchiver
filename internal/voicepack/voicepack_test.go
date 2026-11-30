@@ -43,8 +43,9 @@ func TestVoiceHostManifest(t *testing.T) {
 	for _, f := range p.Files {
 		have[f.Path] = true
 		// Release assets on a fixed tag: never "latest", which the download
-		// page uses for InkShelfs itself.
-		if !strings.HasPrefix(f.URL, "https://github.com/sulaimankhan8/") || !strings.Contains(f.URL, "/releases/download/"+p.Version+"/") || len(f.SHA256) != 64 {
+		// page uses for InkShelfs itself. They're in the repo people download
+		// the app from: the development repo may be private.
+		if f.URL != "https://github.com/sulaimankhan8/novelarchiver/releases/download/"+p.Version+"/"+f.Path || len(f.SHA256) != 64 {
 			t.Errorf("bad entry %+v", f)
 		}
 	}
