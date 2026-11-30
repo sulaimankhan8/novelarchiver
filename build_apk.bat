@@ -7,8 +7,8 @@ echo =======================================================
 echo.
 
 set "JAVA_HOME=C:\Program Files\Java\jdk-17"
-set "ANDROID_HOME=C:\Users\Sulaiman\AppData\Local\Android\Sdk"
-set "GRADLE_BAT=C:\Users\Sulaiman\.gradle\wrapper\dists\gradle-8.14.3-all\10utluxaxniiv4wxiphsi49nj\gradle-8.14.3\bin\gradle.bat"
+set "ANDROID_HOME=%LOCALAPPDATA%\Android\Sdk"
+set "GRADLE_BAT=%USERPROFILE%\.gradle\wrapper\dists\gradle-8.14.3-all\10utluxaxniiv4wxiphsi49nj\gradle-8.14.3\bin\gradle.bat"
 
 echo [BUILD] Compiling Android APK with Gradle...
 call "%GRADLE_BAT%" -p android assembleDebug
