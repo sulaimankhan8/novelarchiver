@@ -3,6 +3,7 @@ package listen
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,15 +140,17 @@ func TestStatusReportsSpeedAndLength(t *testing.T) {
 	s.Want("demo", 1)
 	var speed float64
 	var est int
-	sawWait := false
+	early, parts := false, 0
 	waitFor(t, "chapter ready", func() bool {
-		x := s.StatusAt("demo", 1, 0, 1)
+		x := s.Status("demo", 1)
 		if x.State == "rendering" && x.Speed > 0 {
 			speed, est = x.Speed, x.EstMs
-			// Far ahead of playback: nothing to wait for once a little is ready.
-			if !x.Play && x.Chapter != nil && x.Chapter.DurationMs > 3000 {
-				sawWait = true
+		}
+		if x.State != "ready" {
+			if c := x.Chapter; c != nil && c.DurationMs > 0 {
+				parts++
 			}
+			early = early || x.Play || x.Pct > 99
 		}
 		return x.State == "ready"
 	})
@@ -158,10 +161,83 @@ func TestStatusReportsSpeedAndLength(t *testing.T) {
 	if est < final*3/4 || est > final*5/4 {
 		t.Errorf("estimated %d ms, the chapter is %d ms", est, final)
 	}
-	if sawWait {
-		t.Error("a device far faster than playback was told to wait")
+	if parts == 0 {
+		t.Error("the chapter was never seen partly made, so this didn't test waiting")
 	}
-	if x := s.StatusAt("demo", 1, 0, 1); !x.Play || x.Pct != 100 {
-		t.Errorf("a ready chapter: play=%v pct=%d", x.Play, x.Pct)
+	if early {
+		t.Error("it could play before all of it was made")
 	}
+	if x := s.Status("demo", 1); !x.Play || x.Pct != 100 || x.WaitSec != 0 {
+		t.Errorf("a ready chapter: play=%v pct=%d wait=%d", x.Play, x.Pct, x.WaitSec)
+	}
+}
+
+// addChapter2 gives the book a second chapter, long enough to be seen partly
+// made.
+func addChapter2(t *testing.T, st *library.Store) {
+	t.Helper()
+	b, err := st.Load("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Chapters = append(b.Chapters, library.Chapter{Number: 2, Title: "Chapter 2", State: library.StateOK})
+	if err := st.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("<p>The second chapter goes on over the hills, past the old mill, and down to the river again.</p>", 14)
+	if err := st.WriteChapter("demo", 2, body); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While a chapter plays, the next one is made in the background, all of it,
+// without being asked for. It never holds up the one that's wanted.
+func TestNextChapterIsMadeMeanwhile(t *testing.T) {
+	st, r, _ := setup(t)
+	addChapter2(t, st)
+	s := NewService(st, r.Config)
+	s.SetEngine(slowTone{rtf: 0.03})
+	defer s.Close()
+	s.Want("demo", 1)
+	waitFor(t, "chapter 1 ready", func() bool {
+		if x := s.Status("demo", 2); x.State == "ready" && s.Status("demo", 1).State != "ready" {
+			t.Error("the next chapter was made first")
+		}
+		return s.Status("demo", 1).Play
+	})
+	waitFor(t, "chapter 2 ready, though only chapter 1 was wanted", func() bool { return s.Status("demo", 2).Play })
+	// Going on to it finds it whole: there's nothing to wait for.
+	s.Want("demo", 2)
+	if x := s.Status("demo", 2); !x.Play || x.Pct != 100 {
+		t.Errorf("going on: state=%s play=%v pct=%d", x.State, x.Play, x.Pct)
+	}
+}
+
+// Going on before the next chapter is whole waits for the rest of it, and
+// what was already made is kept.
+func TestNextChapterWaitsForTheRest(t *testing.T) {
+	st, r, _ := setup(t)
+	addChapter2(t, st)
+	s := NewService(st, r.Config)
+	s.SetEngine(slowTone{rtf: 0.03})
+	defer s.Close()
+	s.Want("demo", 1)
+	waitFor(t, "chapter 1 ready", func() bool { return s.Status("demo", 1).Play })
+	made := 0
+	waitFor(t, "part of chapter 2", func() bool {
+		x := s.Status("demo", 2)
+		if x.Play {
+			t.Fatal("chapter 2 was made too quickly to test this")
+		}
+		if x.Chapter != nil {
+			made = x.Chapter.DurationMs
+		}
+		return made > 0
+	})
+	s.Want("demo", 2)
+	x := s.Status("demo", 2)
+	if x.State != "rendering" || x.Play || x.Chapter == nil || x.Chapter.DurationMs < made {
+		t.Fatalf("going on early: state=%s play=%v, had %d ms made: %+v", x.State, x.Play, made, x.Chapter)
+	}
+	waitFor(t, "the rest of chapter 2", func() bool { return s.Status("demo", 2).Play })
 }

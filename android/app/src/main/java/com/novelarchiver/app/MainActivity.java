@@ -44,9 +44,10 @@ import java.util.concurrent.CompletableFuture;
  */
 public class MainActivity extends AppCompatActivity {
     static final String HOST = "appassets.androidplatform.net";
-    private static final String TAG = "NovelArchiver";
+    private static final String TAG = "InkShelfs";
 
     private WebView webView;
+    private FrameLayout root;
     private FrameLayout siteBrowserPanel;
     private SiteBrowser siteBrowser;
     private NovelBridge bridge;
@@ -63,6 +64,7 @@ public class MainActivity extends AppCompatActivity {
     private final ActivityResultLauncher<String> notifyPermission =
             registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> { });
     private boolean askedNotify;
+    private String shared = ""; // text from another app, until the page takes it
 
     // Android 7–9 have no shared Downloads collection an app can write to without
     // a storage permission, so exports there ask the user where to save instead.
@@ -120,7 +122,7 @@ public class MainActivity extends AppCompatActivity {
         if (getResources().getBoolean(R.bool.webview_inspectable)) {
             WebView.setWebContentsDebuggingEnabled(true);
         }
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         webView = new WebView(this);
         webView.setBackgroundColor(0xFF121417);
         root.addView(webView, new FrameLayout.LayoutParams(
@@ -134,16 +136,31 @@ public class MainActivity extends AppCompatActivity {
         column.setOrientation(LinearLayout.VERTICAL);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(24, 12, 12, 12);
-        TextView label = new TextView(this);
-        label.setText("Tick the check below. We’ll continue as soon as it passes.");
-        label.setTextColor(0xFFE7E2D9);
-        bar.addView(label, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        Button hide = new Button(this);
-        hide.setText("Done");
+        bar.setMinimumHeight(dp(64));
+        bar.setPadding(dp(20), dp(8), dp(8), dp(8));
+        TextView address = new TextView(this);
+        address.setTextColor(0xFFE7E2D9);
+        address.setTextSize(16);
+        address.setTypeface(null, android.graphics.Typeface.BOLD);
+        address.setSingleLine(true);
+        address.setEllipsize(android.text.TextUtils.TruncateAt.START); // the end says whose site it is
+        bar.addView(address, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button hide = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        hide.setText("Not now");
+        hide.setAllCaps(false);
+        hide.setTextSize(15);
+        hide.setTextColor(0xFFF58E5E);
+        hide.setMinHeight(dp(48));
         hide.setOnClickListener(v -> siteBrowserPanel.setVisibility(View.GONE));
         bar.addView(hide);
         column.addView(bar);
+        TextView label = new TextView(this);
+        label.setText("If the site shows a check, complete it. InkShelfs will continue automatically.");
+        label.setTextColor(0xFFE7E2D9);
+        label.setTextSize(15);
+        label.setPadding(dp(20), dp(12), dp(20), dp(12));
+        label.setBackgroundColor(0xFF2E2615);
+        column.addView(label);
         WebView siteView = new WebView(this);
         column.addView(siteView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -151,6 +168,10 @@ public class MainActivity extends AppCompatActivity {
         root.addView(siteBrowserPanel, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
+        // Without this, Android spends the first arrow key on giving the page
+        // the focus, and the page never gets it.
+        webView.setFocusableInTouchMode(true);
+        webView.requestFocus();
         // Android 15+ draws edge-to-edge: keep content clear of the status
         // and navigation bars.
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -161,6 +182,10 @@ public class MainActivity extends AppCompatActivity {
         });
 
         siteBrowser = new SiteBrowser(this, siteView, siteBrowserPanel);
+        siteBrowser.onAddress = url -> {
+            String host = Uri.parse(url).getHost();
+            address.setText(host == null ? "" : host);
+        };
 
         WebSettings s = webView.getSettings();
         s.setJavaScriptEnabled(true);
@@ -221,17 +246,33 @@ public class MainActivity extends AppCompatActivity {
                 // The page closes its own sheet, dialog or menu first.
                 webView.evaluateJavascript("(window.__naBack && window.__naBack()) || ''", v -> {
                     if ("\"handled\"".equals(v)) return;
-                    if (webView.canGoBack()) {
+                    if ("\"exit\"".equals(v)) {
+                        // From the current screens, back to the new ones.
+                        if (newScreens() && !onNewScreens()) webView.loadUrl(page("back=1"));
+                        else leave();
+                    } else if (webView.canGoBack()) {
                         webView.goBack();
-                    } else {
-                        finish();
+                    } else if (!openBookPage()) {
+                        leave();
                     }
                 });
             }
         });
 
         String listening = listeningPath(getIntent());
-        webView.loadUrl("https://" + HOST + (listening != null ? listening : "/"));
+        // Opening the app from Recents sends what it was first opened with again.
+        if (savedInstanceState == null
+                && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            keepShared(getIntent());
+        }
+        if (newScreens()) {
+            // Android may have closed the app while it was in the background
+            // (or this is a change of text size): open what was there.
+            webView.loadUrl(page(listening != null ? "open=" + listening.substring("/library/".length())
+                    : savedInstanceState != null ? "restored=1" : ""));
+        } else {
+            webView.loadUrl("https://" + HOST + (listening != null ? listening : "/"));
+        }
         if (ChapterPlayer.wasKilled(this)) offerBackgroundSetting();
         // Listen mode: prepare the next chapters while the phone charges.
         PrepareWorker.schedule(this);
@@ -262,6 +303,100 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    private int dp(int n) {
+        return Math.round(n * getResources().getDisplayMetrics().density);
+    }
+
+    /** Whether this build opens with the new screens (frontend/ui.html). */
+    boolean newScreens() {
+        return !"/".equals(getString(R.string.start_page));
+    }
+
+    private boolean onNewScreens() {
+        String url = webView.getUrl();
+        return url != null && getString(R.string.start_page).equals(Uri.parse(url).getPath());
+    }
+
+    private String page(String query) {
+        return "https://" + HOST + getString(R.string.start_page) + (query.isEmpty() ? "" : "?" + query);
+    }
+
+    /**
+     * The page says which colours are at its top and bottom, so the status
+     * and navigation bars look like part of it.
+     */
+    void setBars(int top, int bottom, boolean topLight, boolean bottomLight) {
+        if (root == null) return;
+        root.setBackground(new Bars(top, bottom));
+        // Pages that load later start on this colour.
+        webView.setBackgroundColor(top);
+        androidx.core.view.WindowInsetsControllerCompat c =
+                androidx.core.view.WindowCompat.getInsetsController(getWindow(), root);
+        c.setAppearanceLightStatusBars(topLight);
+        c.setAppearanceLightNavigationBars(bottomLight);
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            // Android would put its own shade behind the buttons.
+            getWindow().setNavigationBarContrastEnforced(false);
+        }
+        if (android.os.Build.VERSION.SDK_INT < 35) {
+            // Newer versions always let the app draw behind them.
+            getWindow().setStatusBarColor(top);
+            // Before Android 8 its buttons are always white.
+            if (android.os.Build.VERSION.SDK_INT >= 26) getWindow().setNavigationBarColor(bottom);
+        }
+    }
+
+    /** One colour for the top half of the screen, another for the bottom. */
+    private static final class Bars extends android.graphics.drawable.Drawable {
+        private final android.graphics.Paint top = new android.graphics.Paint(), bottom = new android.graphics.Paint();
+
+        Bars(int top, int bottom) {
+            this.top.setColor(top);
+            this.bottom.setColor(bottom);
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas) {
+            android.graphics.Rect b = getBounds();
+            int mid = b.centerY();
+            canvas.drawRect(b.left, b.top, b.right, mid, top);
+            canvas.drawRect(b.left, mid, b.right, b.bottom, bottom);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter filter) {
+        }
+
+        @Override
+        public int getOpacity() {
+            return android.graphics.PixelFormat.OPAQUE;
+        }
+    }
+
+    /**
+     * Leaves the app as Home does. Closing the activity instead would stop
+     * the downloads.
+     */
+    private void leave() {
+        if (!moveTaskToBack(true)) finish();
+    }
+
+    /**
+     * Back from a chapter opened by a notification goes to its book's page:
+     * there is nothing before it. False if this isn't a chapter.
+     */
+    private boolean openBookPage() {
+        String url = webView.getUrl();
+        java.util.List<String> parts = url == null ? null : Uri.parse(url).getPathSegments();
+        if (parts == null || parts.size() < 2 || !"library".equals(parts.get(0))) return false;
+        webView.loadUrl("https://" + HOST + "/#/novel/" + Uri.encode(parts.get(1)));
+        return true;
+    }
+
     /** The chapter being listened to, for a tap on the media notification. */
     private static String listeningPath(Intent intent) {
         if (intent == null || !ListenService.ACTION_OPEN.equals(intent.getAction())) return null;
@@ -270,12 +405,42 @@ public class MainActivity extends AppCompatActivity {
         return "/library/" + Uri.encode(p.slug()) + "/" + p.chapter();
     }
 
+    /** Keeps what another app shared. False if this isn't that. */
+    private synchronized boolean keepShared(Intent intent) {
+        if (intent == null || !ShareActivity.ACTION_SHARED.equals(intent.getAction())) return false;
+        String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+        shared = text == null ? "" : text;
+        return true;
+    }
+
+    /** What another app shared, once. The page asks when it's ready. */
+    synchronized String takeShared() {
+        String text = shared;
+        shared = "";
+        return text;
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (keepShared(intent)) {
+            // If the page is still opening, it asks once it's ready.
+            if (webView != null) webView.evaluateJavascript("window.__inkShare && window.__inkShare()", null);
+            return;
+        }
         String path = listeningPath(intent);
         if (path == null || webView == null) return;
         if (siteBrowserPanel != null) siteBrowserPanel.setVisibility(View.GONE);
+        if (newScreens()) {
+            // The reader opens inside the page, with nothing loaded.
+            ChapterPlayer p = ChapterPlayer.peek();
+            String call = p == null ? "''" : "(window.__inkOpen && window.__inkOpen("
+                    + org.json.JSONObject.quote(p.slug()) + "," + p.chapter() + ")) || ''";
+            webView.evaluateJavascript(call, v -> {
+                if (!"\"handled\"".equals(v)) webView.loadUrl(page("open=" + path.substring("/library/".length())));
+            });
+            return;
+        }
         // Already reading that book: the page follows the player by itself.
         String at = webView.getUrl() == null ? "" : Uri.parse(webView.getUrl()).getPath();
         String book = path.substring(0, path.lastIndexOf('/') + 1);
@@ -314,6 +479,7 @@ public class MainActivity extends AppCompatActivity {
         MIME.put("css", "text/css");
         MIME.put("json", "application/json");
         MIME.put("svg", "image/svg+xml");
+        MIME.put("woff2", "font/woff2");
     }
 
     private static String mimeFor(String name) {

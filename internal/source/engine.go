@@ -119,7 +119,7 @@ func (e *Engine) Discover(ctx context.Context, input string, status StatusFunc) 
 		status("Reading novel details…")
 		novelDoc, err = e.readMetadata(ctx, p, n)
 		if err != nil {
-			if chapterDoc == nil {
+			if chapterDoc == nil || cantTell(ctx, err) {
 				return nil, err
 			}
 			n.Warnings = append(n.Warnings, "Couldn't read the novel page ("+err.Error()+"); downloading by following chapter links.")
@@ -129,7 +129,7 @@ func (e *Engine) Discover(ctx context.Context, input string, status StatusFunc) 
 	// 3. Table of contents.
 	status("Building the chapter list…")
 	if err := e.readTOC(ctx, p, n, novelDoc); err != nil {
-		if n.FirstChapterURL == "" {
+		if n.FirstChapterURL == "" || cantTell(ctx, err) {
 			return nil, err
 		}
 		n.Warnings = append(n.Warnings, "Couldn't load the full chapter list ("+err.Error()+"); chapters will be found by following 'Next' links.")
@@ -501,6 +501,14 @@ func (e *Engine) readTOC(ctx context.Context, p *sites.Profile, n *Novel, novelD
 	}
 	n.Chapters = numberRefs(refs)
 	return nil
+}
+
+// cantTell reports an error that says nothing about the site's pages: the
+// work was stopped, there's no internet, or the site wants a human check.
+// It must not be taken to mean the site has no chapter list.
+func cantTell(ctx context.Context, err error) bool {
+	var check *fetch.CheckError
+	return ctx.Err() != nil || errors.As(err, &check) || fetch.MaybeOffline(err)
 }
 
 // FetchChapter downloads one chapter's content (not yet sanitised).

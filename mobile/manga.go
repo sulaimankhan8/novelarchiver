@@ -84,6 +84,22 @@ func (c *Core) callManga(method string, args []json.RawMessage) (out any, err er
 		err = m.Download(str(0), num(1), num(2))
 	case "DownloadKeys":
 		err = m.DownloadKeys(str(0), ints(1))
+	case "OpenChapter":
+		out, err = m.OpenChapter(str(0), num(1), flag(2))
+	case "DownloadPage":
+		out, err = m.DownloadPage(str(0), num(1), num(2), flag(3))
+	case "Redownload":
+		err = m.Redownload(str(0))
+	case "SetKeepUp":
+		err = m.SetKeepUp(str(0), flag(1))
+	case "ClearNew":
+		err = m.ClearNew(str(0))
+	case "MarkRead":
+		err = m.MarkRead(str(0), ints(1), flag(2))
+	case "GoBack":
+		out, err = m.GoBack(str(0))
+	case "DropBack":
+		err = m.DropBack(str(0))
 	case "RetryFailed":
 		err = m.RetryFailed(str(0))
 	case "CheckUpdates":
@@ -100,16 +116,6 @@ func (c *Core) callManga(method string, args []json.RawMessage) (out any, err er
 		err = m.SetReading(str(0), num(1), num(2))
 	case "SetReadMode":
 		err = m.SetReadMode(str(0), str(1))
-	case "Activity":
-		out = m.Activity()
-	case "RemoveQueued":
-		m.RemoveQueued(num(0))
-	case "CancelCurrent":
-		m.CancelCurrent()
-	case "CancelJob":
-		m.CancelJob(num(0))
-	case "CancelAll":
-		m.CancelAll()
 	case "GetSettings":
 		out = m.GetSettings()
 	case "SaveSettings":

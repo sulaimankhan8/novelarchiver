@@ -10,13 +10,18 @@ import (
 // (settings.json), so they survive clearing the WebView's data and travel
 // in backups.
 type Settings struct {
-	Theme        string `json:"theme"`        // light, sepia, dark, system
-	Chime        bool   `json:"chime"`        // sound when a download finishes
-	Notify       bool   `json:"notify"`       // system notifications
+	Theme  string `json:"theme"`  // light, sepia, dark, system
+	Chime  bool   `json:"chime"`  // sound when a download finishes
+	Notify bool   `json:"notify"` // system notifications
+	// Kinds of notification that are turned off. They're kept as what's
+	// off, so settings saved before there were kinds stay as they were.
+	MuteNeeds    bool   `json:"muteNeeds"`    // a site needs you
+	MuteNew      bool   `json:"muteNew"`      // new chapters
+	MuteDone     bool   `json:"muteDone"`     // finished downloads
 	Speed        string `json:"speed"`        // gentle, balanced, fast
 	KeepImages   bool   `json:"keepImages"`   // default for new novels
-	Revise       string `json:"revise"`       // all, recent, off
-	UpdateOnOpen bool   `json:"updateOnOpen"` // update all when the app opens
+	UpdateOnOpen bool   `json:"updateOnOpen"` // check for new chapters when the app opens
+	KeepUpNew    bool   `json:"keepUpNew"`    // Keep up to date starts on for new novels
 	WifiOnly     bool   `json:"wifiOnly"`     // Android: pause on mobile data
 	// Listen mode keeps audio for recent chapters only: at most this many
 	// chapters (5, 10, 20, 50) and this many MB (250, 500, 1000, 2000).
@@ -56,7 +61,7 @@ var DefaultListenChapters, DefaultListenMB = 10, 500
 // DefaultSettings are used until the user changes something.
 func DefaultSettings() Settings {
 	return Settings{Theme: "system", Chime: true, Notify: true, Speed: "balanced",
-		KeepImages: true, Revise: "all", WifiOnly: true, ListenChapters: DefaultListenChapters, ListenMB: DefaultListenMB,
+		KeepImages: true, UpdateOnOpen: true, KeepUpNew: true, WifiOnly: true, ListenChapters: DefaultListenChapters, ListenMB: DefaultListenMB,
 		ListenNarrator: "Miles", ListenSystem: "Maeve", ListenPauses: "normal", ListenEngine: "auto",
 		ListenBoxes: "auto", ListenNotes: "auto", ListenChime: "subtle", ListenCast: "system", ListenSound: "speaker"}
 }
@@ -71,16 +76,6 @@ func (s Settings) speed() int {
 	return 4
 }
 
-func (s Settings) reviseCount() int {
-	switch s.Revise {
-	case "off":
-		return 0
-	case "recent":
-		return 100
-	}
-	return -1
-}
-
 func (s *Settings) normalise() {
 	d := DefaultSettings()
 	switch s.Theme {
@@ -92,11 +87,6 @@ func (s *Settings) normalise() {
 	case "gentle", "balanced", "fast":
 	default:
 		s.Speed = d.Speed
-	}
-	switch s.Revise {
-	case "all", "recent", "off":
-	default:
-		s.Revise = d.Revise
 	}
 	switch s.ListenChapters {
 	case 5, 10, 20, 50:
@@ -151,11 +141,15 @@ func (s *Settings) normalise() {
 	}
 }
 
-func (a *Service) settingsPath() string {
+func (a *Service) settingsPath() string { return a.besideLibrary("settings.json") }
+
+// besideLibrary is a file in the folder that holds the library ("" if it
+// couldn't be opened).
+func (a *Service) besideLibrary(name string) string {
 	if a.store == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(a.store.Root), "settings.json")
+	return filepath.Join(filepath.Dir(a.store.Root), name)
 }
 
 func (a *Service) loadSettings() {
@@ -164,8 +158,14 @@ func (a *Service) loadSettings() {
 	if p == "" {
 		return
 	}
-	if data, err := os.ReadFile(p); err == nil {
-		s := DefaultSettings()
+	data, err := os.ReadFile(p)
+	// Checking when the app opens is on for new installs only. Whoever
+	// already had a library, and never turned it on, had it off.
+	if books, _ := a.store.List(); err == nil || len(books) > 0 {
+		a.settings.UpdateOnOpen = false
+	}
+	if err == nil {
+		s := a.settings
 		if json.Unmarshal(data, &s) == nil {
 			s.normalise()
 			a.settings = s

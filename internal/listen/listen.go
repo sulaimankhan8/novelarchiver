@@ -211,7 +211,12 @@ var ErrNoText = errors.New("this chapter has no saved English text to narrate")
 func (r *Renderer) ChapterDir(slug string, ch int) string { return chapterDir(r.Store, slug, ch) }
 
 func chapterDir(st *library.Store, slug string, ch int) string {
-	return filepath.Join(st.AudioDir(slug), fmt.Sprintf("%04d", ch))
+	return audioDir(st, slug, st.FileID(slug, ch))
+}
+
+// audioDir is chapterDir for a chapter ID.
+func audioDir(st *library.Store, slug string, id int) string {
+	return filepath.Join(st.AudioDir(slug), fmt.Sprintf("%04d", id))
 }
 
 // clipPath keeps a chapter's clips inside its own folder, so deleting the
@@ -419,10 +424,6 @@ func blockTargetMs(i int) int {
 }
 
 const steadyBlockMs = 15000
-
-// blockOverMs is how far blocks run past their target: they end with a
-// whole clip (on a phone, 8 s blocks came out at 15 s and 15 s ones at 17).
-const blockOverMs = 6000
 
 // Render renders chapter ch of a book (skipping work already cached) and
 // calls onBlock as each block is written, so playback can start before the

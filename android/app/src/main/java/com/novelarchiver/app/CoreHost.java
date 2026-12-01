@@ -67,6 +67,12 @@ final class CoreHost {
             SiteBrowser b = browser;
             if (b != null) b.show(visible);
         }
+
+        @Override
+        public boolean visible() {
+            SiteBrowser b = browser;
+            return b != null && b.visible();
+        }
     };
 
     private CoreHost() {
@@ -105,6 +111,10 @@ final class CoreHost {
         events = e;
         browser = b;
         activityAttached = true;
+        // Downloads run only while the app is open, and only once get() has
+        // told the core about "Only on Wi-Fi". (Again for a core that is
+        // already running: that does nothing.)
+        if (core != null) core.start();
     }
 
     /** The activity is going away: stop the core unless listening continues. */

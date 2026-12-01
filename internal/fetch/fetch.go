@@ -75,7 +75,7 @@ type hostGate struct {
 	extra time.Duration
 }
 
-const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 NovelArchiver/2"
+const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 InkShelfs/2"
 
 // NewHTTP builds an HTTP fetcher.
 func NewHTTP(o Options) *HTTP {

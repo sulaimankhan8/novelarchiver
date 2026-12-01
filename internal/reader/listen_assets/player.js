@@ -49,9 +49,9 @@
   let key = '';
   let complete = false;
   let state = 'idle';     // last server state
-  // From the status, for where we are: play now and reach the chapter's end
-  // without stopping (listen.PlayThrough), or wait about waitSec; pct ready.
-  let canPlay = false, waitSec = 0, pct = 0;
+  // Nothing plays until the whole chapter is made (complete). Until then,
+  // from the status: about how long that takes, and how much is ready.
+  let waitSec = 0, pct = 0;
   // While it waits, say how far along it is and about how long is left.
   function prepMsg(p, w) {
     let m = 'Preparing so it plays without stopping';
@@ -367,6 +367,7 @@
 
   function pause() {
     wantPlaying = false;
+    if (pending) pending.play = false; // or it would start once it's ready
     if (N) { N.listenPause(); paint(); return; }
     A.forEach(a => a.pause());
     savePosition(true);
@@ -378,6 +379,7 @@
       if (mineHere()) doPlay(); else startAt(curSeg > 0 ? curSeg : firstVisibleSeg(), true);
       return;
     }
+    if (pending) { pending.play = true; tryPending(); return; } // from the sentence that was chosen
     if (curBlock < 0) { startAt(curSeg > 0 ? curSeg : firstVisibleSeg(), true); return; }
     if (waiting) { wantPlaying = true; paint(); return; }
     doPlay();
@@ -399,18 +401,16 @@
       if (pending && pending.play) { wantPlaying = true; paint(); }
       return;
     }
-    const t = timeOf.get(pending.seg);
-    if (!t) {
-      if (complete) pending.seg = segAt(0); else { message('Preparing that part…', { busy: true }); return; }
-    }
-    const start = (timeOf.get(pending.seg) || { start: 0 }).start;
-    const b = blockAt(start);
-    // Start once the rest of the chapter will be ready before playback gets
-    // there (at this speed, on this device): one wait, then no stops.
-    if (!complete && pending.play && !canPlay) {
+    // One wait for the whole chapter, even when it's paused, then no stops.
+    if (!complete) {
+      if (pending.play) wantPlaying = true;
       message(prepMsg(pct, waitSec), { busy: true });
+      paint();
       return;
     }
+    if (!timeOf.get(pending.seg)) pending.seg = segAt(0);
+    const start = (timeOf.get(pending.seg) || { start: 0 }).start;
+    const b = blockAt(start);
     const play = pending.play;
     pending = null;
     curSeg = -1;
@@ -423,11 +423,15 @@
     if (!blocks.length) return;
     const limit = renderedMs() - 250;
     ms = Math.max(0, Math.min(ms, limit));
+    if (!complete) { // it starts there once the whole chapter is made
+      pending = { seg: segAt(ms), play: wantPlaying };
+      tryPending();
+      return;
+    }
     const b = blockAt(ms);
     curSeg = -1;
     loadBlock(b, (ms - blocks[b].startMs) / 1000, wantPlaying);
     highlight(segAt(ms));
-    if (!complete && ms >= limit) message('Still preparing the rest of the chapter…', { busy: true });
   }
   // Where a skip to ms lands: a sentence's start, never the middle of a
   // word. Back goes to the start of the sentence there; forward to the
@@ -521,10 +525,9 @@
     if (N) return; // the app's player follows the rendering itself
     const want = ch;
     // Where playback is (or will start), so the status can say whether to play now.
-    const at = pending ? ((timeOf.get(pending.seg) || { start: 0 }).start) : absMs();
     let st;
     try {
-      st = await (await fetch(base + 'listen/' + want + '?pos=' + Math.round(at) + '&rate=' + prefs.rate, { cache: 'no-store' })).json();
+      st = await (await fetch(base + 'listen/' + want, { cache: 'no-store' })).json();
     } catch (e) {
       message('Couldn\'t reach the voice. Retrying…', { error: true });
       pollTimer = setTimeout(poll, 2000);
@@ -532,7 +535,6 @@
     }
     if (want !== ch) return; // the chapter changed while we waited
     state = st.state;
-    canPlay = st.play !== false;
     waitSec = st.waitSec || 0;
     pct = st.pct || 0;
     if (st.state === 'novoice') {
@@ -551,7 +553,7 @@
     if (!blocks.length) message('Preparing the voice…', { busy: true });
     else if (!waiting && !pending && ui.msg.className.indexOf('err') < 0) message(complete ? '' : 'Preparing ahead…');
     if (pending) tryPending();
-    if (waiting && curBlock + 1 < blocks.length && (complete || canPlay)) { waiting = false; loadBlock(curBlock + 1, 0, wantPlaying); }
+    if (waiting && complete && curBlock + 1 < blocks.length) { waiting = false; loadBlock(curBlock + 1, 0, wantPlaying); }
     else if (waiting && !complete) message(prepMsg(pct, waitSec), { busy: true });
     else if (waiting && complete) { waiting = false; chapterEnded(); }
     preloadNext();
@@ -810,7 +812,7 @@
 
   // ---- controls ---------------------------------------------------------------
   ui.play.addEventListener('click', () => {
-    if (N ? mineHere() && ns.want : wantPlaying && !el().paused) pause(); else play();
+    if (N ? mineHere() && ns.want : wantPlaying && (!el().paused || pending)) pause(); else play();
   });
   $('.lp-back').addEventListener('click', () => skip(-15000));
   $('.lp-fwd').addEventListener('click', () => skip(30000));
@@ -842,7 +844,7 @@
     let handled = true;
     switch (e.key) {
       case ' ': case 'k': if (t && t.tagName === 'BUTTON' && e.key === ' ') { handled = false; break; }
-        if (N ? mineHere() && ns.want : wantPlaying && !el().paused) pause(); else play(); break;
+        if (N ? mineHere() && ns.want : wantPlaying && (!el().paused || pending)) pause(); else play(); break;
       case 'ArrowLeft': if (e.shiftKey) stepSentence(-1); else skip(-15000); break;
       case 'ArrowRight': if (e.shiftKey) stepSentence(1); else skip(30000); break;
       case '[': setRate(SPEEDS[Math.max(0, SPEEDS.indexOf(prefs.rate) - 1)] || 1); break;

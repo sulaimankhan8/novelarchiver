@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"novelarchiver/internal/library"
 )
 
 // Library layout:
@@ -45,6 +47,27 @@ type Chapter struct {
 	// Removed marks a saved chapter the site no longer lists; its pages are
 	// kept, never deleted silently.
 	Removed bool `json:"removed,omitempty"`
+	// Wanted means the chapter was asked for and is waiting to download (on
+	// a saved one: to be downloaded again). A chapter that is neither saved
+	// nor wanted is never downloaded by itself.
+	Wanted bool `json:"wanted,omitempty"`
+	// New marks a chapter a check found that hasn't been opened yet; Read,
+	// one read to its last page.
+	New  bool `json:"new,omitempty"`
+	Read bool `json:"read,omitempty"`
+}
+
+// Place is a page of a chapter.
+type Place struct {
+	Key  int `json:"key"`
+	Page int `json:"page"`
+}
+
+// ShortList is a suspiciously short chapter list that was refused. It is
+// accepted once it has stayed the same for a day.
+type ShortList struct {
+	Hash string    `json:"hash"`
+	Seen time.Time `json:"seen"`
 }
 
 // Book is series.json.
@@ -70,9 +93,42 @@ type Book struct {
 	ReadKey  int       `json:"readKey,omitempty"`
 	ReadPage int       `json:"readPage,omitempty"`
 	ReadAt   time.Time `json:"readAt,omitzero"`
-	ReadMode string    `json:"readMode,omitempty"` // strip, rtl, ltr
-	// NewSince counts chapters an update found that haven't been opened.
+	ReadMode string    `json:"readMode,omitempty"` // strip, rtl, ltr, spread
+	// Back is the place left by opening a chapter that isn't the next or
+	// previous one. It stays until it's used or closed.
+	Back *Place `json:"back,omitempty"`
+	// KeepUp downloads chapters that checks find. When it is off, they are
+	// only listed.
+	KeepUp bool `json:"keepUp,omitempty"`
+	// AutoTriedAt is when the check at app start last tried this series.
+	AutoTriedAt time.Time  `json:"autoTriedAt,omitzero"`
+	Short       *ShortList `json:"short,omitempty"`
+	// Schema is the version of this file (see migrate).
+	Schema int `json:"schema,omitempty"`
+	// NewChapters is the old count of new chapters (Schema 0).
 	NewChapters int `json:"newChapters,omitempty"`
+}
+
+// WantedCount is how many chapters are waiting to download.
+func (b *Book) WantedCount() int {
+	n := 0
+	for _, c := range b.Chapters {
+		if c.Wanted {
+			n++
+		}
+	}
+	return n
+}
+
+// NewCount is how many chapters checks have found and nobody has opened.
+func (b *Book) NewCount() int {
+	n := 0
+	for _, c := range b.Chapters {
+		if c.New {
+			n++
+		}
+	}
+	return n
 }
 
 // Counts summarises chapter states.
@@ -150,7 +206,7 @@ func (s *Store) Load(slug string) (*Book, error) {
 	if !validSlug(slug) {
 		return nil, fmt.Errorf("bad series id")
 	}
-	data, err := os.ReadFile(filepath.Join(s.Dir(slug), "series.json"))
+	data, err := library.ReadShared(filepath.Join(s.Dir(slug), "series.json"))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("that series isn't in your library")
@@ -171,19 +227,11 @@ func (s *Store) Save(b *Book) error {
 		return fmt.Errorf("bad series id")
 	}
 	b.UpdatedAt = time.Now()
-	data, err := json.MarshalIndent(b, "", "  ")
+	data, err := json.Marshal(b)
 	if err != nil {
 		return err
 	}
-	dir := s.Dir(b.Slug)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp := filepath.Join(dir, "series.json.tmp")
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(dir, "series.json"))
+	return library.ReplaceFile(filepath.Join(s.Dir(b.Slug), "series.json"), data)
 }
 
 // List returns every series, most recently read or added first.
@@ -260,7 +308,7 @@ func (s *Store) PageFiles(slug string, key int) ([]string, error) {
 	}
 	var out []string
 	for _, e := range entries {
-		if !e.IsDir() && !strings.HasSuffix(e.Name(), ".part") && imageExt(e.Name()) {
+		if !e.IsDir() && !strings.HasSuffix(e.Name(), ".tmp") && imageExt(e.Name()) {
 			out = append(out, e.Name())
 		}
 	}

@@ -37,6 +37,7 @@ type Window struct {
 	startMu sync.Mutex
 	view    *view // nil until started or after the user closes it
 
+	turns turns
 	navMu sync.RWMutex  // navigation is exclusive; in-page fetches share
 	sem   chan struct{} // max concurrent in-page fetches
 	gapMu sync.Mutex
@@ -241,6 +242,11 @@ func (b *Window) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, 
 		base = origin(referer)
 	}
 
+	done, err := b.turns.take(ctx, base, false)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	cur, title := v.current()
 	if origin(cur) != base || isChallenge(title) {
 		start := rawURL
@@ -248,7 +254,7 @@ func (b *Window) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, 
 			start = referer
 		}
 		b.navMu.Lock()
-		page, err := b.navigate(ctx, v, start, !isAPI)
+		page, err := b.navigate(ctx, v, start, !isAPI, false)
 		b.navMu.Unlock()
 		if err != nil {
 			return nil, err
@@ -266,7 +272,7 @@ func (b *Window) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, 
 		// Needs a real navigation (human check or JS redirect page).
 		b.navMu.Lock()
 		defer b.navMu.Unlock()
-		return b.navigate(ctx, v, rawURL, true)
+		return b.navigate(ctx, v, rawURL, true, false)
 	}
 	if page.Status >= 400 {
 		return nil, &fetch.HTTPError{Status: page.Status, URL: rawURL}
@@ -334,30 +340,56 @@ func (b *Window) fetchOnce(ctx context.Context, v *view, rawURL string) (*fetch.
 	}
 }
 
+// Verify opens the window at url so the person can complete the site's
+// check, and waits, however long it takes, until the site lets the app in.
+// It returns ErrClosed if they close the window first.
+func (b *Window) Verify(ctx context.Context, url string) error {
+	done, err := b.turns.take(ctx, origin(url), true)
+	if err != nil {
+		return err
+	}
+	defer done()
+	v, err := b.ensure()
+	if err != nil {
+		return err
+	}
+	b.navMu.Lock()
+	defer b.navMu.Unlock()
+	b.front(v)
+	b.status("Complete the check in the site window. InkShelfs will continue automatically.")
+	_, err = b.navigate(ctx, v, url, true, true)
+	if err != ErrClosed {
+		b.minimize(v)
+	}
+	return err
+}
+
 // navigate loads a URL in the window and returns the rendered HTML once the
-// page has settled. Human checks bring the window forward and wait for the
-// user; JS loader pages are waited out.
-func (b *Window) navigate(ctx context.Context, v *view, rawURL string, wantHTML bool) (*fetch.Page, error) {
+// page has settled. JS loader pages are waited out. A human check that
+// doesn't go away by itself is a *fetch.CheckError, unless the person is
+// here to complete it (verify).
+func (b *Window) navigate(ctx context.Context, v *view, rawURL string, wantHTML, verify bool) (*fetch.Page, error) {
 	// Drain stale load events.
 	for len(v.loads) > 0 {
 		<-v.loads
 	}
 	v.w.Dispatch(func() { v.w.Navigate(rawURL) })
 	deadline := time.After(45 * time.Second)
+	if verify {
+		deadline = nil // as long as it takes
+	}
 	challenged := false
+	challenge := func() {
+		if !challenged && !verify {
+			deadline = time.After(checkGrace)
+		}
+		challenged = true
+	}
 	for {
 		select {
 		case ev := <-v.loads:
 			if isChallenge(ev.title) {
-				if !challenged {
-					challenged = true
-					deadline = time.After(3 * time.Minute)
-					b.front(v)
-					b.status("This site wants you to confirm you're human. Complete the check in the site browser window.")
-					if b.opts.OnChallenge != nil {
-						b.opts.OnChallenge(origin(rawURL))
-					}
-				}
+				challenge()
 				continue
 			}
 			if isInterstitial(ev.title) {
@@ -365,35 +397,22 @@ func (b *Window) navigate(ctx context.Context, v *view, rawURL string, wantHTML 
 			}
 			time.Sleep(700 * time.Millisecond) // let client-side rendering finish
 			if !wantHTML {
-				if challenged {
-					b.minimize(v)
-					b.status("Check passed; continuing.")
-				}
 				return &fetch.Page{URL: ev.url, Status: 200}, nil
 			}
 			page, err := b.capture(ctx, v)
 			if err == nil && challengeBody(string(page.Body)) {
 				// Still the check (its title changed while verifying): wait
 				// for the next load.
-				if !challenged {
-					challenged = true
-					deadline = time.After(3 * time.Minute)
-					b.front(v)
-					b.status("This site wants you to confirm you're human. Complete the check in the site browser window.")
-					if b.opts.OnChallenge != nil {
-						b.opts.OnChallenge(origin(rawURL))
-					}
-				}
+				challenge()
 				continue
 			}
-			if challenged {
-				b.minimize(v)
-				b.status("Check passed; continuing.")
+			if err != nil && verify && err != ErrClosed && ctx.Err() == nil {
+				continue // it moved on while being read; wait for the next load
 			}
 			return page, err
 		case <-deadline:
 			if challenged {
-				return nil, ErrChallengeTimeout
+				return nil, &fetch.CheckError{URL: rawURL}
 			}
 			return nil, fmt.Errorf("page took too long to load: %s", rawURL)
 		case <-v.done:

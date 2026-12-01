@@ -2,7 +2,7 @@
 setlocal
 
 echo =======================================================
-echo          NovelArchiver - Android APK Build
+echo          InkShelfs - Android APK Build
 echo =======================================================
 echo.
 
@@ -19,11 +19,11 @@ if %ERRORLEVEL% neq 0 (
 )
 
 if exist "android\app\build\outputs\apk\debug\app-debug.apk" (
-    copy /y "android\app\build\outputs\apk\debug\app-debug.apk" "NovelArchiver.apk" >nul
+    copy /y "android\app\build\outputs\apk\debug\app-debug.apk" "InkShelfs.apk" >nul
     echo.
     echo =======================================================
     echo [SUCCESS] Android APK built successfully!
-    echo Output: NovelArchiver.apk
+    echo Output: InkShelfs.apk
     echo =======================================================
 ) else (
     echo [ERROR] Output APK not found!

@@ -25,19 +25,17 @@ type Status struct {
 	State   string   `json:"state"`
 	Error   string   `json:"error,omitempty"`
 	Chapter *Chapter `json:"chapter,omitempty"`
-	// Tier and RTF are this device's speed (see tier.go): players on an
-	// "ahead" device wait for about 30 s of audio before starting.
+	// Tier and RTF are this device's speed (see tier.go).
 	Tier string  `json:"tier,omitempty"`
 	RTF  float64 `json:"rtf,omitempty"`
 	// While the chapter renders: how fast it's being made (seconds of audio
 	// per second, lately; 0 = not known yet) and its whole length,
-	// estimated. A player starts once the rest will be ready in time.
+	// estimated.
 	Speed float64 `json:"speed,omitempty"`
 	EstMs int     `json:"estMs,omitempty"`
-	// From where the player is (StatusAt): Play says playback can start or
-	// carry on now and reach the chapter's end without stopping; otherwise
-	// WaitSec is about how long until it can (0: not known yet). Pct is
-	// how much of the chapter is ready.
+	// Play says the whole chapter is made, so it can play without
+	// stopping. Until then, WaitSec is about how long that will take (0:
+	// not known yet), and Pct is how much of it is ready.
 	Play    bool `json:"play"`
 	WaitSec int  `json:"waitSec,omitempty"`
 	Pct     int  `json:"pct,omitempty"`
@@ -106,9 +104,30 @@ func (j job) id() job { return job{slug: j.slug, ch: j.ch} }
 
 // NewService prepares a service; the voice program starts on first use.
 func NewService(st *library.Store, cfg Config) *Service {
-	cache := NewCache(st.Root, func(r ChapterRef) string { return chapterDir(st, r.Slug, r.Chapter) }, DefaultLimits)
-	return &Service{Store: st, Config: cfg, Glossary: lexicon.New(lexicon.Starter()), wake: make(chan struct{}, 1),
+	cache := NewCache(st.Root, func(r ChapterRef) string { return audioDir(st, r.Slug, r.Chapter) }, DefaultLimits)
+	cache.toID = func(r ChapterRef) ChapterRef { return ChapterRef{r.Slug, st.FileID(r.Slug, r.Chapter)} }
+	cache.toNumber = func(r ChapterRef) ChapterRef { return ChapterRef{r.Slug, st.NumberOf(r.Slug, r.Chapter)} }
+	s := &Service{Store: st, Config: cfg, Glossary: lexicon.New(lexicon.Starter()), wake: make(chan struct{}, 1),
 		errs: map[job]string{}, fresh: map[job]bool{}, Cache: cache}
+	st.OnRenumber(s.renumbered)
+	return s
+}
+
+// renumbered forgets what is known by chapter number about a book whose
+// numbers have just changed. Its audio is kept by chapter ID.
+func (s *Service) renumbered(slug string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for j := range s.fresh {
+		if j.slug == slug {
+			delete(s.fresh, j)
+		}
+	}
+	for j := range s.errs {
+		if j.slug == slug {
+			delete(s.errs, j)
+		}
+	}
 }
 
 // FindVoice looks for the voice program and the Phonon voice pack: the
@@ -418,14 +437,9 @@ func (s *Service) Maintain() {
 	s.evictLocked()
 }
 
-// Status reports a chapter's render state and the blocks written so far.
+// Status reports a chapter's render state, the blocks written so far, and
+// whether it can play (see wholeChapter).
 func (s *Service) Status(slug string, ch int) Status {
-	return s.StatusAt(slug, ch, 0, 1)
-}
-
-// StatusAt is Status for a player at posMs into the chapter, playing at
-// rate: it also says whether to play now (see PlayThrough).
-func (s *Service) StatusAt(slug string, ch int, posMs int, rate float64) Status {
 	st := s.status(slug, ch)
 	if c := st.Chapter; c != nil && st.State == "ready" && c.Audio < audioFormat {
 		// Before a player gets the files: make sure it can seek in them.
@@ -445,58 +459,34 @@ func (s *Service) StatusAt(slug string, ch int, posMs int, rate float64) Status 
 		if speed <= 0 && d.RTF > 0 {
 			speed = 1 / d.RTF
 		}
-		st.Play, st.WaitSec = PlayThrough(posMs, c.DurationMs, st.EstMs, len(c.Blocks), speed, rate,
-			c.Complete && st.State == "ready")
-		total := st.EstMs
-		if c.Complete || total < c.DurationMs {
-			total = c.DurationMs
-		}
-		if total > 0 {
-			st.Pct = min(100, c.DurationMs*100/total)
-		}
+		st.Play, st.WaitSec, st.Pct = wholeChapter(c.DurationMs, st.EstMs, speed, c.Complete && st.State == "ready")
 	}
 	return st
 }
 
-// PlayThrough decides whether playback at posMs can go now and reach the
-// chapter's end without stopping. readyMs of about estMs is made, in
-// blocks files; the rest is being made at speed seconds of audio per
-// second, and played at rate. If it can't, waitSec is about how long until
-// it can (0: not known yet).
+// wholeChapter says whether a chapter can play: only once all of it is
+// made. readyMs of about estMs is, and the rest is being made at speed
+// seconds of audio per second. Until then, waitSec is about how long it
+// will take (0: not known yet), and pct is how much is ready.
 //
-// A block plays only once it's whole, so every block still to come must be
-// finished before playback reaches the end of the one before it: the next
-// one (early blocks are short, so little is ready) as much as the last.
-// Starting every time a little is ready (as before) meant stopping again
-// and again on a phone that only just keeps up; this waits once, then
-// plays straight through.
-func PlayThrough(posMs, readyMs, estMs, blocks int, speed, rate float64, complete bool) (play bool, waitSec int) {
+// It used to start as soon as the rest should be ready in time. That was a
+// guess: when the phone slowed down (heat, other apps, the screen off),
+// playback caught up and stopped partway. Now it waits once, at the start.
+// The next chapter is made meanwhile, so most don't wait at all.
+func wholeChapter(readyMs, estMs int, speed float64, complete bool) (play bool, waitSec, pct int) {
 	if complete {
-		return true, 0
+		return true, 0, 100
 	}
-	if rate <= 0 {
-		rate = 1
+	if total := max(estMs, readyMs); total > 0 {
+		pct = min(99, readyMs*100/total) // 100 only once it can play
 	}
-	ahead := readyMs - posMs
 	if speed <= 0 || estMs <= 0 {
-		// Nothing to go on yet (the first seconds on a new device).
-		return ahead >= 10000, 0
+		return false, 0, pct
 	}
-	v := speed * 0.85                                        // a margin: speed varies
-	total := math.Max(float64(estMs)*1.05, float64(readyMs)) // and so does the estimate
-	ready := float64(readyMs)
-	made, late := 0.0, 0.0 // seconds from now
-	for k := blocks; ready < total; k++ {
-		size := math.Min(float64(blockTargetMs(k)+blockOverMs), total-ready)
-		made += size / 1000 / v
-		heard := (ready - float64(posMs)) / 1000 / rate // when playback needs it
-		late = math.Max(late, made-heard)
-		ready += size
-	}
-	if late <= 0 && ahead >= 1500 {
-		return true, 0
-	}
-	return false, max(1, int(math.Ceil(late)))
+	// The last piece is joined and saved after its text has been spoken, so
+	// there's always a little left.
+	left := float64(max(estMs-readyMs, 0)) / 1000 / speed
+	return false, max(1, int(math.Ceil(left))), pct
 }
 
 func (s *Service) status(slug string, ch int) Status {

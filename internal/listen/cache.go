@@ -37,7 +37,9 @@ type Limits struct {
 // DefaultLimits keeps about the last 10 chapters.
 var DefaultLimits = Limits{Chapters: 10, Bytes: 500 << 20}
 
-// ChapterRef names one chapter of one book.
+// ChapterRef names one chapter of one book: by its number everywhere except
+// inside the cache and the offline queue, which keep chapter IDs so audio
+// stays with its chapter when a site renumbers.
 type ChapterRef struct {
 	Slug    string `json:"slug"`
 	Chapter int    `json:"chapter"`
@@ -77,8 +79,11 @@ type BookUsage struct {
 
 // Cache tracks and trims a library's rendered audio.
 type Cache struct {
-	root   string // library root
-	dirFor func(ChapterRef) string
+	root   string                  // library root
+	dirFor func(ChapterRef) string // takes a chapter ID
+	// toID and toNumber turn the caller's chapter numbers into IDs and
+	// back (nil: they are the same).
+	toID, toNumber func(ChapterRef) ChapterRef
 
 	mu      sync.Mutex
 	limits  Limits
@@ -86,6 +91,30 @@ type Cache struct {
 	loaded  bool
 	saved   time.Time
 	dirty   bool
+}
+
+func (c *Cache) id(ref ChapterRef) ChapterRef {
+	if c.toID == nil {
+		return ref
+	}
+	return c.toID(ref)
+}
+
+func (c *Cache) number(ref ChapterRef) ChapterRef {
+	if c.toNumber == nil {
+		return ref
+	}
+	return c.toNumber(ref)
+}
+
+func (c *Cache) idSet(refs map[ChapterRef]bool) map[ChapterRef]bool {
+	out := make(map[ChapterRef]bool, len(refs))
+	for r, on := range refs {
+		if on {
+			out[c.id(r)] = true
+		}
+	}
+	return out
 }
 
 // NewCache tracks audio under root (the library). dirFor returns a
@@ -187,6 +216,7 @@ func (c *Cache) entry(ref ChapterRef) *cacheEntry {
 
 // Rendered records a chapter whose render finished (or stopped).
 func (c *Cache) Rendered(ref ChapterRef, complete bool) {
+	ref = c.id(ref)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.load()
@@ -202,6 +232,7 @@ func (c *Cache) Rendered(ref ChapterRef, complete bool) {
 
 // Touch records that a chapter is being listened to.
 func (c *Cache) Touch(ref ChapterRef) {
+	ref = c.id(ref)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.load()
@@ -215,6 +246,7 @@ func (c *Cache) Touch(ref ChapterRef) {
 // Finished records that a chapter was listened to the end: it is the
 // first to go when space is needed.
 func (c *Cache) Finished(ref ChapterRef) {
+	ref = c.id(ref)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.load()
@@ -228,6 +260,7 @@ func (c *Cache) Finished(ref ChapterRef) {
 
 // Pin keeps a rendered chapter for offline listening.
 func (c *Cache) Pin(ref ChapterRef) {
+	ref = c.id(ref)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.load()
@@ -257,6 +290,7 @@ func (c *Cache) Unpin(slug string) {
 
 // IsPinned reports whether a chapter is kept for offline listening.
 func (c *Cache) IsPinned(ref ChapterRef) bool {
+	ref = c.id(ref)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.load()
@@ -301,11 +335,12 @@ func (c *Cache) Usage() Usage {
 // ClearBook deletes one novel's audio (offline chapters included), except
 // protected chapters.
 func (c *Cache) ClearBook(slug string, protected map[ChapterRef]bool) []ChapterRef {
+	protected = c.idSet(protected)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.load()
 	var removed []ChapterRef
-	for ref, e := range c.entries {
+	for ref := range c.entries {
 		if ref.Slug != slug || protected[ref] {
 			continue
 		}
@@ -314,8 +349,7 @@ func (c *Cache) ClearBook(slug string, protected map[ChapterRef]bool) []ChapterR
 		}
 		removeIfEmpty(filepath.Dir(c.dirFor(ref)))
 		delete(c.entries, ref)
-		_ = e
-		removed = append(removed, ref)
+		removed = append(removed, c.number(ref))
 		c.dirty = true
 	}
 	c.save(true)
@@ -334,6 +368,7 @@ func (c *Cache) Clear(protected map[ChapterRef]bool) []ChapterRef {
 }
 
 func (c *Cache) evict(protected map[ChapterRef]bool, all bool) []ChapterRef {
+	protected = c.idSet(protected)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.load()
@@ -386,7 +421,7 @@ func (c *Cache) evict(protected map[ChapterRef]bool, all bool) []ChapterRef {
 		delete(c.entries, e.ChapterRef)
 		count--
 		total -= e.Bytes
-		removed = append(removed, e.ChapterRef)
+		removed = append(removed, c.number(e.ChapterRef))
 		c.dirty = true
 	}
 	c.save(true)

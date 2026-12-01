@@ -40,11 +40,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Listen mode's player on Android. The Go core renders a chapter into WAV
- * blocks while it plays (Listen.Status); this plays them back to back with an
- * internal ExoPlayer, waits when playback catches up with the voice, saves
- * the listening position, runs the sleep timer and moves on to the next
- * chapter, so all of it keeps going with the screen off.
+ * Listen mode's player on Android. The Go core renders a chapter into blocks
+ * (Listen.Status). Once the whole chapter is made, this plays them back to
+ * back with an internal ExoPlayer, so it can't stop partway, while the core
+ * makes the next one. It saves the listening position, runs the sleep timer
+ * and moves on to the next chapter, waiting for all of it if need be, so all
+ * of it keeps going with the screen off.
  *
  * To the media session (notification, lock screen, headset, car) it is one
  * track per chapter with the chapter's real position and duration; the
@@ -139,10 +140,9 @@ final class ChapterPlayer extends SimpleBasePlayer {
     // Playback.
     private boolean wantPlay, waiting;
     private int pendingSeg = -1;
-    // From Listen.Status, for where we are: play now and reach the end
-    // without stopping (listen.PlayThrough), or wait about waitSec; pct of
-    // the chapter is ready.
-    private boolean canPlay;
+    // From Listen.Status. Nothing plays until the whole chapter is made
+    // (complete), so it can't stop partway: until then, about how many
+    // seconds that takes, and how much of it is ready.
     private int waitSec, pct;
     private float rate = 1f;
     private boolean jumped; // an internal jump the session should see as a seek
@@ -173,7 +173,8 @@ final class ChapterPlayer extends SimpleBasePlayer {
                 // Audio focus loss or unplugged headphones pause ExoPlayer itself.
                 if (pwr != wantPlay) {
                     wantPlay = pwr;
-                    if (!pwr) savePosition(true, false);
+                    if (pwr) savedAt = "";
+                    else savePosition(true, false);
                     holdWake();
                 }
                 changed();
@@ -211,6 +212,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
     void start(String s, int n, int seg, boolean play) {
         if (active && s.equals(slug) && n == ch && !ended && state.matches("ready|rendering|queued")) {
             // Same chapter: just move.
+            savedAt = "";
             Long t = startOf(seg);
             if (t != null) seekTo(t);
             else {
@@ -225,6 +227,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
         // another would count as listening to it again.
         if (active && !justFinished) savePosition(true, false);
         justFinished = false;
+        savedAt = "";
         final int g = ++gen;
         active = true;
         slug = s;
@@ -492,7 +495,6 @@ final class ChapterPlayer extends SimpleBasePlayer {
         waiting = false;
         pendingSeg = -1;
         jumped = true;
-        canPlay = false;
         waitSec = 0;
         pct = 0;
     }
@@ -509,10 +511,8 @@ final class ChapterPlayer extends SimpleBasePlayer {
         final int g = gen;
         final String s = slug;
         final int n = ch;
-        final long pos = absMs();
-        final int r100 = Math.round(rate * 100);
         io.execute(() -> {
-            String j = call("Listen.Status", new JSONArray().put(s).put(n).put(pos).put(r100));
+            String j = call("Listen.Status", new JSONArray().put(s).put(n));
             main.post(() -> {
                 if (g == gen && active) onStatus(j);
             });
@@ -530,7 +530,6 @@ final class ChapterPlayer extends SimpleBasePlayer {
             JSONObject o = new JSONObject(j);
             state = o.optString("state", "error");
             err = o.optString("error", "");
-            canPlay = o.optBoolean("play", true);
             waitSec = o.optInt("waitSec", 0);
             pct = o.optInt("pct", 0);
             if (state.equals("novoice") || state.equals("notext") || state.equals("error")) {
@@ -579,9 +578,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
                 tryPending();
             } else if (waiting) {
                 int nb = exo.getCurrentMediaItemIndex() + 1;
-                // Go on only once the rest of the chapter will be ready in
-                // time, so it waits once instead of at every block.
-                if (nb < blocks.size() && (complete || canPlay)) {
+                if (complete && nb < blocks.size()) {
                     waiting = false;
                     exo.seekTo(nb, 0);
                 } else if (complete) {
@@ -691,16 +688,12 @@ final class ChapterPlayer extends SimpleBasePlayer {
     // ---- playback --------------------------------------------------------
 
     private void tryPending() {
-        if (pendingSeg < 0 || blocks.isEmpty()) return;
+        // Only once the whole chapter is made, even when it's paused, as
+        // Play then starts straight away: one wait, no stops.
+        if (pendingSeg < 0 || blocks.isEmpty() || !complete) return;
         Long t = startOf(pendingSeg);
-        if (t == null) {
-            if (!complete) return; // that part isn't rendered yet
-            t = 0L;
-        }
+        if (t == null) t = 0L;
         int b = blockAt(t);
-        // Start once the rest of the chapter will be ready before playback
-        // gets there (at this speed, on this device): one wait, no stops.
-        if (!complete && wantPlay && !canPlay) return;
         pendingSeg = -1;
         waiting = false;
         exo.seekTo(b, Math.max(0, t - LEAD_MS - blocks.get(b).startMs));
@@ -738,6 +731,13 @@ final class ChapterPlayer extends SimpleBasePlayer {
         if (blocks.isEmpty()) return;
         justFinished = false;
         ms = Math.max(0, Math.min(ms, renderedMs() - 250));
+        if (!complete) { // it starts there once the whole chapter is made
+            pendingSeg = Math.max(0, segAt(ms));
+            waiting = false;
+            ended = false;
+            changed();
+            return;
+        }
         int b = blockAt(ms);
         pendingSeg = -1;
         waiting = false;
@@ -838,6 +838,7 @@ final class ChapterPlayer extends SimpleBasePlayer {
     }
 
     private void setWant(boolean p) {
+        if (p) savedAt = "";
         wantPlay = p;
         exo.setPlayWhenReady(p);
         holdWake();
@@ -852,12 +853,20 @@ final class ChapterPlayer extends SimpleBasePlayer {
         else if (wake.isHeld()) wake.release();
     }
 
+    /** The last place saved, until it plays again. */
+    private String savedAt = "";
+
     private void savePosition(boolean force, boolean done) {
         if (!active) return;
         int seg = segAt(absMs());
         if (seg < 0) return;
         long now = SystemClock.elapsedRealtime();
         if (!force && now - lastSave < 5000) return;
+        // Paused, and not moved since it was saved: you may have read on
+        // since, and that place is the newer one.
+        String at = slug + "/" + ch + "/" + seg;
+        if (!done && !exo.isPlaying() && at.equals(savedAt)) return;
+        savedAt = at;
         lastSave = now;
         final String s = slug;
         final int n = ch;

@@ -92,11 +92,7 @@ func (h *Handler) listenRoute(w http.ResponseWriter, r *http.Request, b *library
 	switch {
 	case what == "":
 		h.Listen.Want(b.Slug, n)
-		// ?pos=<ms>&rate=<speed>: where the player is, so the status can
-		// say whether to play now (listen.PlayThrough).
-		pos, _ := strconv.Atoi(r.URL.Query().Get("pos"))
-		rate, _ := strconv.ParseFloat(r.URL.Query().Get("rate"), 64)
-		writeJSON(w, h.Listen.StatusAt(b.Slug, n, pos, rate))
+		writeJSON(w, h.Listen.Status(b.Slug, n))
 	case what == "script":
 		s, err := h.Listen.Script(b.Slug, n)
 		if err != nil {
@@ -123,6 +119,7 @@ func (h *Handler) listenRoute(w http.ResponseWriter, r *http.Request, b *library
 		// lets chapters heard to the end go first.
 		if r.URL.Query().Get("done") == "1" {
 			h.Listen.Finished(b.Slug, n)
+			_ = h.Store.MarkRead(b.Slug, n, n, true)
 		} else {
 			h.Listen.Touch(b.Slug, n)
 		}

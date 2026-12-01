@@ -58,13 +58,13 @@ func TestNumberedTOCGapsAndMovedChapters(t *testing.T) {
 	want := map[int]string{1: library.StateOK, 2: library.StateOK, 3: library.StateGone, 4: library.StateGone, 5: library.StateOK, 6: library.StateOK, 7: library.StateOK}
 	for i := range b.Chapters {
 		c := &b.Chapters[i]
-		state, _, _, errMsg, alt := a.downloadOne(context.Background(), b, novel, *c, Options{})
-		c.State, c.Error = state, errMsg
-		if alt != "" {
-			c.AltURL = alt
+		got := a.downloadOne(context.Background(), b, novel, *c, Options{})
+		c.State, c.Error = got.state, got.message
+		if got.alt != "" {
+			c.AltURL = got.alt
 		}
-		if state != want[c.Number] {
-			t.Errorf("chapter %d: state %q (%s), want %q", c.Number, state, errMsg, want[c.Number])
+		if got.state != want[c.Number] {
+			t.Errorf("chapter %d: state %q (%s), want %q", c.Number, got.state, got.message, want[c.Number])
 		}
 	}
 	if got := b.Chapters[5].AltURL; got != u("6-1") {
@@ -73,9 +73,9 @@ func TestNumberedTOCGapsAndMovedChapters(t *testing.T) {
 	if b.Chapters[2].AltURL != "" || b.Chapters[3].AltURL != "" {
 		t.Errorf("skipped chapters must not borrow chapter 5's address: %q %q", b.Chapters[2].AltURL, b.Chapters[3].AltURL)
 	}
-	// Retry (OnlyFailed) has nothing left to do.
-	if idx, _ := a.selectChapters(b, Options{OnlyFailed: true}); len(idx) != 0 {
-		t.Errorf("retry would fetch %v again", idx)
+	// Retry has nothing left to do.
+	if n := Want(b, Pick{Failed: true}); n != 0 {
+		t.Errorf("retry would fetch %d chapters again", n)
 	}
 	// A refreshed TOC keeps the states and the real address.
 	refs := make([]source.ChapterRef, 0, 7)

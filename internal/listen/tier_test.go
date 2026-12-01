@@ -3,8 +3,6 @@ package listen
 import (
 	"context"
 	"encoding/json"
-	"math"
-	"math/rand"
 	"os"
 	"testing"
 	"time"
@@ -181,79 +179,27 @@ func TestSpeedIgnoresSuspensionAndExpires(t *testing.T) {
 	}
 }
 
-func TestPlayThrough(t *testing.T) {
+// A chapter plays only once all of it is made, however fast the device is.
+func TestWholeChapter(t *testing.T) {
 	cases := []struct {
-		name                    string
-		pos, ready, est, blocks int
-		speed, rate             float64
-		complete                bool
-		play                    bool
-		waitMin, waitMax        int
+		name       string
+		ready, est int
+		speed      float64
+		complete   bool
+		play       bool
+		wait, pct  int
 	}{
-		{"a finished chapter plays", 0, 600000, 600000, 40, 0, 1, true, true, 0, 0},
-		{"a PC (3x) plays as soon as its first short blocks are ready", 0, 5000, 600000, 1, 3, 1, false, true, 0, 0},
-		{"a phone with two short blocks ready waits for the next one", 0, 4000, 400000, 2, 1.34, 1, false, false, 5, 25},
-		{"a phone a bit faster than playback goes once a block's worth is ready", 0, 24000, 400000, 3, 1.34, 1, false, true, 0, 0},
-		{"a phone slower than real time waits for much of it", 0, 20000, 600000, 3, 0.7, 1, false, false, 380, 460},
-		{"listening at 1.5x outruns a phone that keeps up at 1x", 0, 20000, 600000, 3, 1.5, 1.5, false, false, 60, 110},
-		{"speed not known yet, a little ready", 0, 3500, 0, 1, 0, 1, false, false, 0, 0},
-		{"speed not known yet, 10 s ready", 0, 10500, 0, 2, 0, 1, false, true, 0, 0},
-		{"nothing ready to play", 5000, 5000, 600000, 2, 3, 1, false, false, 1, 8},
-		{"near the end, only what's left counts", 590000, 595000, 600000, 40, 3, 1, false, false, 1, 10},
+		{"a finished chapter plays", 600000, 600000, 0, true, true, 0, 100},
+		{"a fast PC still waits for all of it", 300000, 600000, 3, false, false, 100, 50},
+		{"this phone (0.9 of real time), from the start", 0, 600000, 1 / 0.9, false, false, 540, 0},
+		{"almost all of it isn't enough", 599000, 600000, 3, false, false, 1, 99},
+		{"longer than expected: nearly done, never 100%", 620000, 600000, 1, false, false, 1, 99},
+		{"speed not known yet", 60000, 600000, 0, false, false, 0, 10},
+		{"nothing known yet", 0, 0, 0, false, false, 0, 0},
 	}
 	for _, c := range cases {
-		play, wait := PlayThrough(c.pos, c.ready, c.est, c.blocks, c.speed, c.rate, c.complete)
-		if play != c.play || wait < c.waitMin || wait > c.waitMax {
-			t.Errorf("%s: play=%v wait=%d s, want play=%v wait %d-%d s", c.name, play, wait, c.play, c.waitMin, c.waitMax)
-		}
-	}
-}
-
-// Whatever the device and the listening speed: once PlayThrough says go,
-// playback never catches up with the voice, and its wait is about right.
-func TestPlayThroughNeverStops(t *testing.T) {
-	rng := rand.New(rand.NewSource(9))
-	for n := 0; n < 3000; n++ {
-		speed := 0.4 + 3*rng.Float64()
-		rate := []float64{0.75, 1, 1.25, 1.5, 2, 3}[rng.Intn(6)]
-		// Blocks run 0-6 s past their target; the voice varies by 10%.
-		var ends, at []float64 // each block's end (chapter s) and when it's made
-		total, now := 60+900*rng.Float64(), 0.0
-		for pos := 0.0; pos < total; {
-			size := math.Min(float64(blockTargetMs(len(ends)))/1000+6*rng.Float64(), total-pos)
-			size = math.Max(size, 0.5)
-			now += size / (speed * (0.9 + 0.2*rng.Float64()))
-			pos += size
-			ends, at = append(ends, pos), append(at, now)
-		}
-		est := int(total * 1000 * (0.97 + 0.06*rng.Float64()))
-		last := len(ends) - 1
-		start, firstWait, asked := -1.0, 0, 0.0
-		for tick := 0.0; start < 0; tick++ {
-			ready, blocks := 0.0, 0
-			for k := range ends {
-				if at[k] <= tick {
-					ready, blocks = ends[k], k+1
-				}
-			}
-			if blocks == 0 {
-				continue
-			}
-			play, wait := PlayThrough(0, int(ready*1000), est, blocks, speed, rate, blocks > last)
-			if play {
-				start = tick
-			} else if firstWait == 0 {
-				firstWait, asked = wait, tick
-			}
-		}
-		for k := 1; k <= last; k++ {
-			if need := start + ends[k-1]/rate; at[k] > need+0.01 {
-				t.Fatalf("speed %.2f, rate %.2f: block %d of %d made at %.1f s, needed at %.1f s (started at %.1f s)",
-					speed, rate, k, last, at[k], need, start)
-			}
-		}
-		if took := start - asked; firstWait > 60 && (took > float64(firstWait)*1.35 || took < float64(firstWait)*0.4) {
-			t.Errorf("speed %.2f, rate %.2f: said %d s, took %.0f s", speed, rate, firstWait, took)
+		if play, wait, pct := wholeChapter(c.ready, c.est, c.speed, c.complete); play != c.play || wait != c.wait || pct != c.pct {
+			t.Errorf("%s: play=%v wait=%d s pct=%d, want %v, %d s, %d", c.name, play, wait, pct, c.play, c.wait, c.pct)
 		}
 	}
 }

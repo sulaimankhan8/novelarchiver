@@ -12,7 +12,6 @@ import android.content.pm.PackageManager;
 import android.content.ContentValues;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.webkit.JavascriptInterface;
@@ -47,7 +46,9 @@ public class NovelBridge implements Events {
     private static final String CHANNEL = "downloads";
     private final MainActivity activity;
     private final WebView webView;
-    private final ExecutorService pool = Executors.newFixedThreadPool(4);
+    // Not a fixed number: a call can wait as long as a person takes over a
+    // site's check, or a backup takes, and mustn't hold up the others.
+    private final ExecutorService pool = Executors.newCachedThreadPool();
     private volatile Core core;
 
     NovelBridge(MainActivity activity, WebView webView) {
@@ -57,117 +58,83 @@ public class NovelBridge implements Events {
 
     void setCore(Core core) {
         this.core = core;
-        DownloadService.onPause = () -> {
-            try {
-                core.call("CancelTask", "[]");
-            } catch (Exception ignored) {
-            }
-            try {
-                core.call("Manga.CancelCurrent", "[]");
-            } catch (Exception ignored) {
-            }
-        };
+        DownloadService.onPause = () -> jobAction("pauseAll");
+        DownloadService.onResume = () -> jobAction("resumeTogether");
+        DownloadService.onLimit = () -> jobAction("limit");
     }
 
-    // ---- background service: follows the queue so downloads keep going
-    // with the app in the background or the screen off.
-    private volatile String jobTitle = "";
-    private volatile String jobKind = "download";
-    private volatile int queued = 0;
-    private long lastShown = 0;
-    // Novels and manga download independently; the service stays up while
-    // either is busy.
-    private volatile boolean novelBusy = false;
-    private volatile boolean mangaBusy = false;
-    private volatile int mangaQueued = 0;
-
-    private void stopIfIdle() {
-        if (!novelBusy && !mangaBusy) DownloadService.stop(activity);
-    }
-
-    private void track(String event, String json) {
+    private void jobAction(String action) {
+        Core c = core;
+        if (c == null) return;
         try {
-            switch (event) {
-                case "manga:queue": {
-                    JSONObject a = new JSONObject(json);
-                    JSONObject cur = a.optJSONObject("current");
-                    org.json.JSONArray q = a.optJSONArray("queue");
-                    mangaQueued = q == null ? 0 : q.length();
-                    mangaBusy = cur != null || mangaQueued > 0;
-                    if (!mangaBusy) {
-                        stopIfIdle();
-                        return;
-                    }
-                    if (cur != null && !novelBusy) {
-                        jobTitle = cur.optString("title", "");
-                        jobKind = cur.optString("kind", "download");
-                        show("update".equals(jobKind) ? "Checking for new chapters…" : "Getting ready…", 0, 0, true);
-                    }
-                    break;
-                }
-                case "manga:progress": {
-                    if (novelBusy) break; // the novel download owns the notification
-                    JSONObject j = new JSONObject(json);
-                    jobTitle = j.optString("title", jobTitle);
-                    int done = j.optInt("done"), total = j.optInt("total");
-                    String msg = j.optString("message", "");
-                    String text = "update".equals(j.optString("kind"))
-                            ? "Checking for new chapters…"
-                            : (total > 0 ? "Manga · " + done + " of " + total + " chapters" : "Manga") + (msg.isEmpty() ? "" : " · " + msg);
-                    show(text, done, total, false);
-                    break;
-                }
-                case "manga:challenge":
-                    show("Needs you: open the app and tick the check", 0, 0, true);
-                    break;
-                case "queue": {
-                    JSONObject a = new JSONObject(json);
-                    JSONObject cur = a.optJSONObject("current");
-                    org.json.JSONArray q = a.optJSONArray("queue");
-                    queued = q == null ? 0 : q.length();
-                    novelBusy = cur != null || queued > 0;
-                    if (!novelBusy) {
-                        stopIfIdle();
-                        return;
-                    }
-                    if (cur != null) {
-                        jobTitle = cur.optString("title", "");
-                        jobKind = cur.optString("kind", "download");
-                    }
-                    show("update".equals(jobKind) ? "Checking for new chapters…" : "Getting ready…", 0, 0, true);
-                    break;
-                }
-                case "started": {
-                    JSONObject d = new JSONObject(json);
-                    if (!d.optString("title").isEmpty()) jobTitle = d.optString("title");
-                    show("update".equals(jobKind) ? "Checking for new chapters…" : "Starting…", 0, 0, true);
-                    break;
-                }
-                case "progress": {
-                    JSONObject p = new JSONObject(json);
-                    int c = p.optInt("current"), t = p.optInt("total");
-                    String text = "revising".equals(p.optString("stage"))
-                            ? "Checking saved chapters · " + c + " of " + t
-                            : ("update".equals(jobKind) ? "Getting new chapters · " : "Downloading · ") + c + " of " + t;
-                    show(text, c, t, false);
-                    break;
-                }
-                case "challenge":
-                    show("Needs you: open the app and tick the check", 0, 0, true);
-                    break;
-                default:
-            }
+            c.call("JobAction", new org.json.JSONArray().put(action).put(0).toString());
         } catch (Exception ignored) {
         }
     }
 
-    private void show(String text, int current, int total, boolean force) {
-        long now = SystemClock.elapsedRealtime();
-        if (!force && now - lastShown < 1000) return;
-        lastShown = now;
-        int waiting = queued + mangaQueued;
-        String more = waiting > 0 ? " · " + waiting + " more in the queue" : "";
-        DownloadService.show(activity, jobTitle.isEmpty() ? "InkShelfs" : jobTitle, text + more, current, total);
+    // ---- background service: follows the job list (novels and manga), so
+    // work keeps going with the app in the background or the screen off.
+    private boolean working = false;
+    private String shown = "";
+    private long lastShown = 0;
+
+    private synchronized void track(String event, String json) {
+        if (!"jobs".equals(event)) return;
+        try {
+            org.json.JSONArray jobs = new JSONObject(json).getJSONArray("jobs");
+            int active = 0, paused = 0;
+            JSONObject first = null; // the job the notification describes
+            for (int i = 0; i < jobs.length(); i++) {
+                JSONObject j = jobs.getJSONObject(i);
+                String state = j.optString("state");
+                if ("paused".equals(state) && j.optBoolean("together")) paused++;
+                boolean running = "running".equals(state);
+                if (!running && !"waiting".equals(state)) continue;
+                active++;
+                if (first == null || running && !"running".equals(first.optString("state"))) first = j;
+            }
+            if (first == null) {
+                DownloadService.stop(activity);
+                if (working && paused > 0) DownloadService.showPaused(activity, paused);
+                if (paused == 0) DownloadService.hidePaused(activity);
+                working = false;
+                return;
+            }
+            if (!working) DownloadService.hidePaused(activity);
+            int done = first.optInt("done"), total = first.optInt("total");
+            String text = describe(first, done, total) + (active > 1 ? " · " + (active - 1) + " more" : "");
+            String title = first.optString("title");
+            String key = title + text;
+            long now = SystemClock.elapsedRealtime();
+            // At most once a second, and the first time straight away.
+            if (working && (key.equals(shown) || now - lastShown < 1000)) return;
+            working = true;
+            shown = key;
+            lastShown = now;
+            DownloadService.show(activity, title.isEmpty() ? "InkShelfs" : title, text, done, total);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String describe(JSONObject j, int done, int total) {
+        switch (j.optString("why")) {
+            case "wifi":
+                return "Waiting for Wi-Fi";
+            case "offline":
+                return "Waiting for internet";
+            default:
+        }
+        String of = total > 0 ? " · " + done + " of " + total : "";
+        switch (j.optString("kind")) {
+            case "check":
+                return "Checking for new chapters";
+            case "edits":
+                return "Checking for edits" + of;
+            case "open":
+                return "Getting a chapter to read";
+            default:
+                return "running".equals(j.optString("state")) ? "Downloading" + of : "Waiting to start";
+        }
     }
 
     @JavascriptInterface
@@ -190,7 +157,7 @@ public class NovelBridge implements Events {
                     shareFile(a.getString(0), a.getString(1), a.optString(2, ""));
                     payload = "";
                 } else if ("BackupLibrary".equals(method)) {
-                    payload = backupLibrary();
+                    payload = backupLibrary(new org.json.JSONArray(argsJson).optString(0, "{}"));
                 } else if ("ChooseBackup".equals(method)) {
                     payload = chooseBackup();
                 } else if ("Notify".equals(method)) {
@@ -331,14 +298,17 @@ public class NovelBridge implements Events {
         }
     }
 
-    /** The whole library as one zip in Downloads. */
-    private String backupLibrary() throws Exception {
+    /** The library as one zip, saved where other exports go. "" if the Save dialog was closed. */
+    private String backupLibrary(String options) throws Exception {
         File tmpDir = new File(activity.getCacheDir(), "backup");
         tmpDir.mkdirs();
-        JSONObject res = new JSONObject(core.backup(tmpDir.getAbsolutePath()));
+        JSONObject res = new JSONObject(core.backup(tmpDir.getAbsolutePath(), options));
         File tmp = new File(res.getString("path"));
-        res.put("path", toDownloads(tmp, res.getString("fileName"), "application/zip"));
-        return res.toString();
+        try {
+            return saveExport(res, "application/zip");
+        } finally {
+            tmp.delete();
+        }
     }
 
     /**
@@ -366,7 +336,8 @@ public class NovelBridge implements Events {
         if (!core.notifyEnabled()) return;
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(activity,
                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            activity.runOnUiThread(activity::askNotificationPermission);
+            // The new screens say why first, and then call askNotifications.
+            if (!activity.newScreens()) activity.runOnUiThread(activity::askNotificationPermission);
             return;
         }
         if (Build.VERSION.SDK_INT >= 26) {
@@ -401,9 +372,14 @@ public class NovelBridge implements Events {
         ContentResolver cr = activity.getContentResolver();
         Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
         if (uri == null) throw new Exception("couldn't create the file in Downloads");
-        try (InputStream in = new FileInputStream(tmp); OutputStream out = cr.openOutputStream(uri)) {
-            if (out == null) throw new Exception("couldn't write the file in Downloads");
-            copy(in, out);
+        try {
+            try (InputStream in = new FileInputStream(tmp); OutputStream out = cr.openOutputStream(uri)) {
+                if (out == null) throw new Exception("couldn't write the file in Downloads");
+                if (copy(in, out) != tmp.length()) throw new Exception("the whole file couldn't be saved");
+            }
+        } catch (Exception e) {
+            cr.delete(uri, null, null);
+            throw e;
         }
         v.clear();
         v.put(MediaStore.Downloads.IS_PENDING, 0);
@@ -411,30 +387,15 @@ public class NovelBridge implements Events {
         return uri;
     }
 
-    /** Copies a finished file into the phone's Downloads folder; returns where it went. */
-    private String toDownloads(File tmp, String name, String mime) throws Exception {
-        String shown;
-        if (Build.VERSION.SDK_INT >= 29) {
-            insertIntoDownloads(tmp, name, mime);
-            shown = "Downloads";
-        } else {
-            // Android 9 and older: app-specific Downloads folder (no permission needed).
-            File dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-            if (dir == null) throw new Exception("storage unavailable");
-            File dest = new File(dir, name);
-            try (InputStream in = new FileInputStream(tmp); OutputStream out = new FileOutputStream(dest)) {
-                copy(in, out);
-            }
-            shown = dest.getParent();
-        }
-        tmp.delete();
-        return shown;
-    }
-
-    private static void copy(InputStream in, OutputStream out) throws Exception {
+    private static long copy(InputStream in, OutputStream out) throws Exception {
         byte[] buf = new byte[64 * 1024];
+        long total = 0;
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        while ((n = in.read(buf)) > 0) {
+            out.write(buf, 0, n);
+            total += n;
+        }
+        return total;
     }
 
     void close() {
@@ -517,6 +478,83 @@ public class NovelBridge implements Events {
                     + "To keep it playing, open recent apps, tap InkShelfs's menu and choose Lock.";
         }
         return "";
+    }
+
+    /** Whether Android lets this app show notifications. */
+    @JavascriptInterface
+    public boolean notificationsOn() {
+        return androidx.core.app.NotificationManagerCompat.from(activity).areNotificationsEnabled();
+    }
+
+    /** Android's question about notifications (Android 13+). */
+    @JavascriptInterface
+    public void askNotifications() {
+        activity.runOnUiThread(activity::askNotificationPermission);
+    }
+
+    /** Android's own page for this app's notifications. */
+    @JavascriptInterface
+    public void openNotificationSettings() {
+        Intent i = Build.VERSION.SDK_INT >= 26
+                ? new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.getPackageName())
+                : new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + activity.getPackageName()));
+        activity.runOnUiThread(() -> {
+            try {
+                activity.startActivity(i);
+            } catch (Exception e) {
+                android.util.Log.w("InkShelfs", "notification settings: " + e);
+            }
+        });
+    }
+
+    /** Text another app shared to this one, once. */
+    @JavascriptInterface
+    public String takeShared() {
+        return activity.takeShared();
+    }
+
+    /** What's on the clipboard. Only for a tap on Paste. */
+    @JavascriptInterface
+    public String clipboardText() {
+        java.util.concurrent.FutureTask<String> read = new java.util.concurrent.FutureTask<>(() -> {
+            android.content.ClipboardManager c = (android.content.ClipboardManager)
+                    activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            android.content.ClipData clip = c == null ? null : c.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return "";
+            CharSequence text = clip.getItemAt(0).getText();
+            return text == null ? "" : text.toString();
+        });
+        activity.runOnUiThread(read);
+        try {
+            return read.get(3, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** This app's version, for About. */
+    @JavascriptInterface
+    public String appVersion() {
+        try {
+            return activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** The colours at the top and bottom of the page, for the phone's bars. */
+    @JavascriptInterface
+    public void setBars(String top, String bottom, boolean topLight, boolean bottomLight) {
+        final int t, b;
+        try {
+            t = android.graphics.Color.parseColor(top);
+            b = android.graphics.Color.parseColor(bottom);
+        } catch (IllegalArgumentException e) {
+            return;
+        }
+        activity.runOnUiThread(() -> activity.setBars(t, b, topLight, bottomLight));
     }
 
     /** The player's last state as JSON ("null" before any listening). */

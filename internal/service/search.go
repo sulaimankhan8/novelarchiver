@@ -36,30 +36,14 @@ const (
 	quickWait = 6 * time.Second
 )
 
-var errBrowserBusy = errors.New("the site window is busy with a download")
-
-// browserInUse reports whether the running download reads its site through
-// the site browser, which a search must not navigate away.
-func (a *Service) browserInUse() bool {
-	a.mu.Lock()
-	j := a.cur
-	a.mu.Unlock()
-	if j == nil {
-		return false
-	}
-	m, err := a.engine.Registry.Match(j.URL)
-	if err != nil || m.Profile == nil {
-		return false
-	}
-	p := m.Profile
-	return p.NeedsBrowser("novel") || p.NeedsBrowser("toc") || p.NeedsBrowser("chapter")
-}
-
 // SearchHit is one site's copy of a novel in the search results.
 type SearchHit struct {
 	source.SearchHit
 	// ExistingSlug is set when this exact link is already in the library.
 	ExistingSlug string `json:"existingSlug,omitempty"`
+	// Owned is the novel in the library this is, or may be, whichever site
+	// that came from.
+	Owned *Owned `json:"owned,omitempty"`
 }
 
 // SearchGroup is one novel, with every site that has it.
@@ -72,6 +56,8 @@ type SearchGroup struct {
 	// showed (0 when none showed one).
 	MostChapters int         `json:"mostChapters"`
 	Hits         []SearchHit `json:"hits"`
+	// Owned is the best match among Hits.
+	Owned *Owned `json:"owned,omitempty"`
 }
 
 // SiteSearch says how one site's search went.
@@ -80,6 +66,9 @@ type SiteSearch struct {
 	Name  string `json:"name"`
 	Found int    `json:"found"`
 	Error string `json:"error,omitempty"`
+	// CheckURL is set when the site wants the person to verify first: call
+	// Verify with it, then search with the stage "site:" + ID.
+	CheckURL string `json:"checkUrl,omitempty"`
 }
 
 // SearchResult is the answer to SearchNovels: every site searched so far
@@ -150,10 +139,12 @@ func (a *Service) SearchNovels(query, stage string) (*SearchResult, error) {
 			}
 		}
 	}
+	// "site:webnovel" searches just that site, again.
+	oneSite, again := strings.CutPrefix(stage, "site:")
 	all := a.engine.Searchable(true)
 	var run []*sites.Profile
 	for _, p := range all {
-		if stageOf(p) == stage {
+		if again && p.ID == oneSite || !again && stageOf(p) == stage {
 			run = append(run, p)
 		}
 	}
@@ -173,14 +164,15 @@ func (a *Service) SearchNovels(query, stage string) (*SearchResult, error) {
 		defer cancel()
 		var hits []source.SearchHit
 		var err error
-		if p.NeedsBrowser("search") && a.browserInUse() {
-			err = errBrowserBusy
-		} else {
-			hits, err = a.engine.SearchSite(ctx, p, query)
-		}
-		r := siteResult{info: SiteSearch{ID: p.ID, Name: p.Name, Found: len(hits)}, hits: hits}
+		// A site read through the site window waits there for its turn.
+		hits, err = a.engine.SearchSite(ctx, p, query)
+		r := siteResult{info: SiteSearch{ID: p.ID, Name: p.Name, Found: len(hits)}, hits: hits, lang: ""}
 		if err != nil {
 			r.info.Error = searchError(ctx, err)
+			var check *fetch.CheckError
+			if errors.As(err, &check) {
+				r.info.CheckURL = check.URL
+			}
 		}
 		c.mu.Lock()
 		if c.query == query {
@@ -258,6 +250,7 @@ func (a *Service) SearchNovels(query, stage string) (*SearchResult, error) {
 	}
 	c.mu.Unlock()
 	res.Groups = groupHits(query, perSite, a.librarySlugs(), a.engine.Registry.NovelKey)
+	a.shelf().markOwned(res.Groups)
 	return res, nil
 }
 
@@ -269,12 +262,12 @@ func searchError(ctx context.Context, err error) string {
 		return "it showed a bot check"
 	case isHTTPStatus(err, 429):
 		return "it's limiting requests right now; try again in a few minutes"
-	case errors.Is(err, browser.ErrChallengeTimeout):
-		return "the human check wasn't ticked in time"
 	case errors.Is(err, browser.ErrClosed):
 		return "the site window was closed"
-	case errors.Is(err, errBrowserBusy):
-		return "the site window is busy with a download; search again when it finishes"
+	}
+	var check *fetch.CheckError
+	if errors.As(err, &check) {
+		return "it wants you to verify you're human"
 	}
 	return friendly(err).Error()
 }

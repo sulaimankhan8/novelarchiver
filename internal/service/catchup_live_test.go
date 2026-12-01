@@ -20,14 +20,15 @@ func TestCatchUpLive(t *testing.T) {
 	}
 	svc := newTestService(t)
 	var mu sync.Mutex
-	var done map[string]any
+	var done Checked
 	svc.Emit = func(ev string, data any) {
-		if ev == "done" {
+		if ev == "checked" {
 			mu.Lock()
-			done, _ = data.(map[string]any)
+			done = data.(Checked)
 			mu.Unlock()
 		}
 	}
+	svc.StartJobs()
 	ctx := context.Background()
 	n, err := svc.engine.Discover(ctx, "https://novelping.com/book/a-borrowed-soul", nil)
 	if err != nil {
@@ -48,7 +49,7 @@ func TestCatchUpLive(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	b.Status = "Ongoing"
+	b.Status, b.KeepUp, b.NextID = "Ongoing", true, 121
 	if err := svc.store.Save(b); err != nil {
 		t.Fatal(err)
 	}
@@ -57,16 +58,10 @@ func TestCatchUpLive(t *testing.T) {
 	if err != nil || r["queued"] != 1 {
 		t.Fatalf("CatchUp = %v, %v", r, err)
 	}
-	deadline := time.Now().Add(3 * time.Minute)
-	for time.Now().Before(deadline) {
-		a := svc.GetActivity()
-		mu.Lock()
-		finished := done != nil
-		mu.Unlock()
-		if finished && a.Current == nil && len(a.Queue) == 0 {
+	for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		if len(svc.GetJobs().Jobs) == 0 {
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
 	got, err := svc.store.Load(b.Slug)
 	if err != nil {
@@ -87,9 +82,8 @@ func TestCatchUpLive(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	nw, _ := done["newChapters"].([]int)
-	if len(nw) != total-120 || done["catchUp"] != true || len(done["revised"].([]int)) != 0 {
-		t.Errorf("summary: new=%v catchUp=%v revised=%v", done["newChapters"], done["catchUp"], done["revised"])
+	if len(done.New) != total-120 || done.Error != "" {
+		t.Errorf("summary: %+v", done)
 	}
-	t.Logf("site has %d chapters; caught up %v; saved %d", total, nw, ok)
+	t.Logf("site has %d chapters; found %v; saved %d", total, done.New, ok)
 }

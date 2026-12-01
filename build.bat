@@ -2,7 +2,7 @@
 setlocal
 
 echo =======================================================
-echo           NovelArchiver - Production Build
+echo           InkShelfs - Production Build
 echo =======================================================
 echo.
 
@@ -59,15 +59,15 @@ if %ERRORLEVEL% neq 0 (
     exit /b 1
 )
 
-if exist "build\bin\NovelArchiver.exe" (
-    copy /y "build\bin\NovelArchiver.exe" "NovelArchiver.exe" >nul
+if exist "build\bin\InkShelfs.exe" (
+    copy /y "build\bin\InkShelfs.exe" "InkShelfs.exe" >nul
     echo.
     echo =======================================================
     echo [SUCCESS] Binary built successfully!
-    echo Output: NovelArchiver.exe and build\bin\NovelArchiver.exe
+    echo Output: InkShelfs.exe and build\bin\InkShelfs.exe
     echo =======================================================
 ) else (
-    echo [ERROR] Output binary build\bin\NovelArchiver.exe not found!
+    echo [ERROR] Output binary build\bin\InkShelfs.exe not found!
 )
 
 echo.

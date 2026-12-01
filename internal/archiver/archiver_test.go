@@ -2,6 +2,7 @@ package archiver
 
 import (
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"novelarchiver/internal/library"
@@ -37,14 +38,14 @@ func TestBookFromNovelKeepsRemovedChapters(t *testing.T) {
 		nums = append(nums, c.Number)
 		removed[c.Number] = c.Removed
 	}
-	if len(nums) != 4 || nums[0] != 1 || nums[1] != 2 || nums[2] != 3 || nums[3] != 4 {
-		t.Fatalf("chapters = %v, want 1 2 3 4", nums)
+	if len(nums) != 5 || nums[0] != 1 || nums[1] != 2 || nums[2] != 3 || nums[3] != 4 || nums[4] != 5 {
+		t.Fatalf("chapters = %v, want 1 2 3 4 5", nums)
 	}
-	if !removed[2] || removed[4] || removed[1] {
-		t.Fatalf("removed flags = %v", removed)
+	if !removed[2] || !removed[4] || removed[1] || removed[3] || removed[5] {
+		t.Fatalf("removed flags = %v, want 2 and the old 4 kept as removed", removed)
 	}
-	if b.Chapters[3].State != "" {
-		t.Fatalf("chapter 4 is a different chapter now and must be downloaded again, state=%q", b.Chapters[3].State)
+	if c := b.Chapters[4]; c.State != "" || c.URL != "https://x.test/4-new" || c.ID() != 5 {
+		t.Fatalf("the new chapter must be its own chapter, not saved yet: %+v", c)
 	}
 }
 
@@ -60,34 +61,43 @@ func TestTextOfIgnoresMarkupAndImagePaths(t *testing.T) {
 	}
 }
 
-func TestSelectChaptersOnlyFailed(t *testing.T) {
-	b := &library.Book{Chapters: []library.Chapter{
-		{Number: 1, State: library.StateOK},
-		{Number: 2, State: library.StateFailed},
-		{Number: 3},
-		{Number: 4, State: library.StateFailed},
-		{Number: 5, State: library.StateLocked},
-	}}
-	a := &Archiver{}
-	idx, cached := a.selectChapters(b, Options{OnlyFailed: true})
-	if len(idx) != 2 || b.Chapters[idx[0]].Number != 2 || b.Chapters[idx[1]].Number != 4 || cached != 0 {
-		t.Fatalf("retry picked %v (cached %d), want chapters 2 and 4", idx, cached)
+func TestWant(t *testing.T) {
+	mk := func() *library.Book {
+		return &library.Book{Chapters: []library.Chapter{
+			{Number: 1, State: library.StateOK},
+			{Number: 2, State: library.StateFailed},
+			{Number: 3},
+			{Number: 4, State: library.StateFailed},
+			{Number: 5, State: library.StateLocked},
+			{Number: 6, State: library.StateGone},
+			{Number: 7, State: library.StateOK, Removed: true},
+			{Number: 8},
+		}}
 	}
-	idx, cached = a.selectChapters(b, Options{})
-	if len(idx) != 3 || cached != 1 {
-		t.Fatalf("update picked %v (cached %d), want 2, 3, 4 and 1 cached", idx, cached)
-	}
-}
-
-func TestSelectChaptersOnly(t *testing.T) {
-	b := &library.Book{Chapters: []library.Chapter{
-		{Number: 1, State: library.StateOK},
-		{Number: 2},
-		{Number: 3},
-	}}
-	a := &Archiver{}
-	idx, _ := a.selectChapters(b, Options{Only: func(c library.Chapter) bool { return c.Number == 3 }})
-	if len(idx) != 1 || b.Chapters[idx[0]].Number != 3 {
-		t.Fatalf("Only picked %v, want chapter 3", idx)
+	for _, tc := range []struct {
+		pick Pick
+		want []int
+	}{
+		{Pick{}, []int{2, 3, 4, 8}},
+		{Pick{Failed: true}, []int{2, 4}},
+		{Pick{From: 3, To: 4}, []int{3, 4}},
+		{Pick{From: 3, Next: 2}, []int{3, 4}},
+		{Pick{Redo: true}, []int{1, 2, 3, 4, 6, 8}},
+	} {
+		b := mk()
+		n := Want(b, tc.pick)
+		var got []int
+		for _, c := range b.Chapters {
+			if c.Wanted {
+				got = append(got, c.Number)
+			}
+		}
+		if n != len(tc.want) || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%+v picked %v (%d), want %v", tc.pick, got, n, tc.want)
+		}
+		Unwant(b)
+		if HasWork(b) {
+			t.Errorf("%+v: work left after Unwant", tc.pick)
+		}
 	}
 }

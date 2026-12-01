@@ -102,9 +102,7 @@ func main() {
 		n, err := eng.Discover(ctx, url, status)
 		check(err)
 		a := &archiver.Archiver{Engine: eng, Store: store, Files: httpF, Translator: translate.NewGoogle()}
-		b, err := a.BookFromNovel(n)
-		check(err)
-		err = a.Run(ctx, b, n, archiver.Options{From: *from, To: *to, Concurrency: *workers, SkipImages: *noImages},
+		err = a.Fetch(ctx, n, archiver.Pick{From: *from, To: *to}, archiver.Options{Concurrency: *workers, SkipImages: *noImages},
 			func(ev string, data any) {
 				switch d := data.(type) {
 				case archiver.Progress:
@@ -114,6 +112,8 @@ func main() {
 					fmt.Printf("%s %s\n", ev, j)
 				}
 			})
+		check(err)
+		b, err := store.Load(store.FindByURL(n.URL))
 		check(err)
 		ok, failed, locked, _ := b.Counts()
 		fmt.Printf("saved to %s/%s  ok=%d failed=%d locked=%d\n", store.Root, b.Slug, ok, failed, locked)

@@ -7,11 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"novelarchiver/internal/browser"
+	"novelarchiver/internal/jobs"
 	"novelarchiver/internal/library"
 	"novelarchiver/internal/listen"
 	"novelarchiver/internal/service"
@@ -25,11 +27,13 @@ type App struct {
 	manga  *MangaApp
 	ctx    context.Context
 	listen *listen.Service // nil when the library couldn't be opened
+
+	closing *closing
 }
 
 // NewApp opens the library in %AppData% and attaches the site browser.
 func NewApp() *App {
-	a := &App{svc: service.New(library.DefaultRoot())}
+	a := &App{svc: service.New(library.DefaultRoot()), closing: newClosing()}
 	a.svc.Emit = func(event string, data any) {
 		if a.ctx != nil {
 			runtime.EventsEmit(a.ctx, event, data)
@@ -41,16 +45,16 @@ func NewApp() *App {
 			DataPath: filepath.Join(filepath.Dir(root), "SiteBrowser"),
 			Title:    "InkShelfs — site browser (leave open while downloading)",
 			OnStatus: func(msg string) { a.svc.Emit("status", map[string]any{"message": msg}) },
-			OnChallenge: func(host string) {
-				a.svc.Emit("challenge", map[string]any{"host": host, "message": service.ChallengeMessage})
-			},
 		}); err == nil && win != nil {
 			a.svc.SetBrowser(win)
-			a.manga = newMangaApp(win)
+			a.manga = newMangaApp(win, a.svc.Jobs())
 		}
 	}
 	if a.manga == nil {
-		a.manga = newMangaApp(nil)
+		a.manga = newMangaApp(nil, a.svc.Jobs())
+	}
+	if a.manga.svc != nil {
+		a.svc.SetManga(a.manga.svc)
 	}
 	return a
 }
@@ -59,6 +63,7 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.manga.startup(ctx)
 	_ = runtime.InitializeNotifications(ctx)
+	a.svc.StartJobs()
 	if a.svc.GetSettings().UpdateOnOpen {
 		go func() {
 			time.Sleep(3 * time.Second) // let the window show first
@@ -67,9 +72,111 @@ func (a *App) startup(ctx context.Context) {
 	}
 }
 
+// closing is how the new screens ask before the window closes. They say
+// they can, and then that they're asking. If they don't (the page has
+// stopped, say), Windows asks instead, so the app can always be closed.
+type closing struct {
+	can, yes atomic.Bool
+	asking   chan struct{}
+	one      atomic.Bool // the page is being asked to ask, or Windows is asking
+}
+
+func newClosing() *closing { return &closing{asking: make(chan struct{}, 1)} }
+
+// closeWait is how long the page has to start asking. The page is told when
+// it was asked, so if it was stopped it doesn't ask after Windows has
+// (desk.js).
+const closeWait = 2 * time.Second
+
+// AskBeforeClosing says the page can ask before the window closes.
+func (a *App) AskBeforeClosing() { a.closing.can.Store(true) }
+
+// ClosingShown says the page is asking now.
+func (a *App) ClosingShown() {
+	select {
+	case a.closing.asking <- struct{}{}:
+	default:
+	}
+}
+
+// CloseApp closes the window: "Pause and close".
+func (a *App) CloseApp() {
+	a.closing.yes.Store(true)
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+// shown asks the page to ask, and reports whether it did.
+func (c *closing) shown(tell func(), wait time.Duration) bool {
+	select {
+	case <-c.asking: // left from before
+	default:
+	}
+	tell()
+	select {
+	case <-c.asking:
+		return true
+	case <-time.After(wait):
+		return false
+	}
+}
+
+// once runs ask in the background, unless it's still running. So closing
+// again while Windows is asking doesn't make the page ask as well.
+func (c *closing) once(ask func()) {
+	if !c.one.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer c.one.Store(false)
+		ask()
+	}()
+}
+
+// beforeClose asks before closing the window while something is running.
+// Returning true keeps it open.
+func (a *App) beforeClose(ctx context.Context) bool {
+	if a.closing.yes.Load() || !a.busy() {
+		return false
+	}
+	if !a.closing.can.Load() {
+		return !a.askToClose(ctx)
+	}
+	a.closing.once(func() {
+		if !a.closing.shown(func() { runtime.EventsEmit(ctx, "closing", time.Now().UnixMilli()) }, closeWait) && a.askToClose(ctx) {
+			a.CloseApp()
+		}
+	})
+	return true
+}
+
+// busy reports whether a job is running.
+func (a *App) busy() bool {
+	for _, j := range a.svc.GetJobs().Jobs {
+		if j.State == jobs.Running {
+			return true
+		}
+	}
+	return false
+}
+
+// askToClose asks with Windows' own message, and reports a yes.
+func (a *App) askToClose(ctx context.Context) bool {
+	answer, err := runtime.MessageDialog(ctx, runtime.MessageDialogOptions{
+		Type: runtime.QuestionDialog,
+		// It takes the focus, so a key meant for something else mustn't close the app.
+		DefaultButton: "No",
+
+		Title:   "Pause and close?",
+		Message: "InkShelfs is still working. If you close it now, everything saved so far is kept, and the rest carries on the next time you open it.\n\nPause and close?",
+	})
+	return err != nil || answer == "Yes"
+}
+
 func (a *App) shutdown(ctx context.Context) {
-	a.manga.shutdown() // first: it shares the site window the novel side closes
-	a.svc.Shutdown()
+	a.svc.Shutdown() // stops the jobs, manga's too
+	a.manga.shutdown()
 	runtime.CleanupNotifications(ctx)
 }
 
@@ -98,16 +205,47 @@ func (a *App) DiscoverNovel(url string) (*service.DiscoverResult, error) {
 func (a *App) StartScrape(o service.ScrapeOptions) (map[string]any, error) {
 	return a.svc.StartScrape(o)
 }
-func (a *App) RetryNovel(slug string) (map[string]any, error)   { return a.svc.RetryNovel(slug) }
-func (a *App) CleanNovel(slug string) (map[string]any, error)   { return a.svc.CleanNovel(slug) }
 func (a *App) AuditNovel(slug string) (map[string]any, error)   { return a.svc.AuditNovel(slug) }
 func (a *App) DeleteNovel(slug string) (map[string]any, error)  { return a.svc.DeleteNovel(slug) }
 func (a *App) DeleteImages(slug string) (map[string]any, error) { return a.svc.DeleteImages(slug) }
 func (a *App) DeleteChapters(slug string, from, to int) (map[string]any, error) {
 	return a.svc.DeleteChapters(slug, from, to)
 }
-func (a *App) CancelTask() error                { return a.svc.CancelTask() }
 func (a *App) OpenSiteBrowser(url string) error { return a.svc.OpenSiteBrowser(url) }
+
+// Verify opens the site window for the person to complete a site's check,
+// and waits. False means the window was closed first.
+func (a *App) Verify(url string) (bool, error) { return a.svc.Verify(url) }
+func (a *App) CancelVerify()                   { a.svc.CancelVerify() }
+
+// ---- Chapters and reading ----
+
+func (a *App) DownloadChapters(slug string, p service.DownloadPick) (map[string]any, error) {
+	return a.svc.DownloadChapters(slug, p)
+}
+func (a *App) OpenChapter(slug string, number int, mobile bool) (map[string]any, error) {
+	return a.svc.OpenChapter(slug, number, mobile)
+}
+func (a *App) CheckEdits(slug string, last int) (map[string]any, error) {
+	return a.svc.CheckEdits(slug, last)
+}
+func (a *App) SetKeepUp(slug string, on bool) error { return a.svc.SetKeepUp(slug, on) }
+func (a *App) ClearNew(slug string) error           { return a.svc.ClearNew(slug) }
+func (a *App) MarkRead(slug string, from, to int, read bool) error {
+	return a.svc.MarkRead(slug, from, to, read)
+}
+func (a *App) GoBack(slug string) (int, error) { return a.svc.GoBack(slug) }
+func (a *App) DropBack(slug string) error      { return a.svc.DropBack(slug) }
+
+// ---- Changing a novel's site ----
+
+func (a *App) PreviewSiteChange(slug, link string) (*service.SiteChange, error) {
+	return a.svc.PreviewSiteChange(slug, link)
+}
+func (a *App) ChangeSite(slug, link string) (*service.SiteChange, error) {
+	return a.svc.ChangeSite(slug, link)
+}
+func (a *App) ChangeSiteBack(slug string) error { return a.svc.ChangeSiteBack(slug) }
 
 // SearchNovels searches one stage's sites ("quick", "browser", "optin") by
 // title and returns every site's results so far, grouped.
@@ -144,8 +282,12 @@ func (a *App) ExportEPUB(slug string) (*service.ExportResult, error) {
 
 // ---- Queue, settings, reading place ----
 
-func (a *App) GetActivity() *service.Activity { return a.svc.GetActivity() }
-func (a *App) GetSettings() service.Settings  { return a.svc.GetSettings() }
+// GetJobs is the list of work for novels and manga; changes arrive as
+// "jobs" events. JobAction is what its buttons do.
+func (a *App) GetJobs() jobs.Snapshot                { return a.svc.GetJobs() }
+func (a *App) JobAction(action string, id int) error { return a.svc.JobAction(action, id) }
+
+func (a *App) GetSettings() service.Settings { return a.svc.GetSettings() }
 func (a *App) SaveSettings(s service.Settings) (service.Settings, error) {
 	saved, err := a.svc.SaveSettings(s)
 	if err == nil {
@@ -290,10 +432,7 @@ func (a *App) CatchUp() (map[string]any, error)                   { return a.svc
 func (a *App) RedownloadNovel(slug string) (map[string]any, error) {
 	return a.svc.RedownloadNovel(slug)
 }
-func (a *App) UpdateAll(auto bool) (map[string]any, error) { return a.svc.UpdateAll(auto) }
-func (a *App) RemoveQueued(id int) error                   { return a.svc.RemoveQueued(id) }
-func (a *App) CancelAll() error                            { return a.svc.CancelAll() }
-func (a *App) SetReading(slug string, chapter int) error   { return a.svc.SetReading(slug, chapter) }
+func (a *App) SetReading(slug string, chapter int) error { return a.svc.SetReading(slug, chapter) }
 
 // NovelSites lists the supported novel sites for the Sites page.
 func (a *App) NovelSites() []service.SiteInfo { return a.svc.Sites() }
@@ -330,9 +469,15 @@ func (a *App) ShowFileInFolder(path string) {
 
 // ---- Backup and restore ----
 
-// BackupLibrary asks where to save, then writes one zip with every novel,
-// reading places and settings. Returns nil if the dialog is cancelled.
-func (a *App) BackupLibrary() (*service.BackupInfo, error) {
+// GetBackupSizes says how big a backup would be.
+func (a *App) GetBackupSizes() (service.BackupSizes, error) { return a.svc.GetBackupSizes() }
+
+// StopBackup stops a backup or restore that's running.
+func (a *App) StopBackup() { a.svc.StopBackup() }
+
+// BackupLibrary asks where to save, then writes one zip with everything (or
+// just the novels). Returns nil if the dialog is cancelled.
+func (a *App) BackupLibrary(o service.BackupOptions) (*service.BackupInfo, error) {
 	if a.ctx == nil {
 		return nil, errors.New("app not ready")
 	}
@@ -349,7 +494,7 @@ func (a *App) BackupLibrary() (*service.BackupInfo, error) {
 	if filepath.Ext(dest) == "" {
 		dest += ".zip"
 	}
-	return a.svc.Backup(dest)
+	return a.svc.Backup(dest, o)
 }
 
 // ChooseBackup picks a backup file and describes what restoring would do.
@@ -371,6 +516,6 @@ func (a *App) ChooseBackup() (*service.BackupInfo, error) {
 }
 
 // RestoreBackup merges a backup chosen with ChooseBackup.
-func (a *App) RestoreBackup(path string) (*service.RestoreResult, error) {
-	return a.svc.Restore(path)
+func (a *App) RestoreBackup(path string, o service.RestoreOptions) (*service.RestoreResult, error) {
+	return a.svc.Restore(path, o)
 }

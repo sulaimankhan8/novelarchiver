@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"novelarchiver/internal/fetch"
 	"novelarchiver/internal/library"
 	"novelarchiver/internal/translate"
 )
@@ -26,10 +27,10 @@ func (a *Archiver) shouldTranslate(b *library.Book) bool {
 	return a.Translator != nil && b.Translating()
 }
 
-// translateOne translates the saved chapter num to English and stores it
+// translateOne translates the saved chapter with this ID to English and stores it
 // next to the original. It never touches the original.
-func (a *Archiver) translateOne(ctx context.Context, b *library.Book, num int) translated {
-	frag, err := a.Store.ReadChapter(b.Slug, num)
+func (a *Archiver) translateOne(ctx context.Context, b *library.Book, id int) translated {
+	frag, err := a.Store.ReadChapterID(b.Slug, id)
 	if err != nil {
 		return translated{err: err.Error()}
 	}
@@ -37,7 +38,7 @@ func (a *Archiver) translateOne(ctx context.Context, b *library.Book, num int) t
 	if err != nil {
 		return translated{err: err.Error()}
 	}
-	if err := a.Store.WriteTranslation(b.Slug, num, res.HTML); err != nil {
+	if err := a.Store.WriteTranslationID(b.Slug, id, res.HTML); err != nil {
 		return translated{err: err.Error()}
 	}
 	return translated{ok: true, title: res.Title, words: res.Words}
@@ -74,11 +75,11 @@ func (a *Archiver) needsTranslation(b *library.Book, c library.Chapter) bool {
 	if c.State != library.StateOK {
 		return false
 	}
-	en, err := os.Stat(a.Store.TranslationPath(b.Slug, c.Number))
+	en, err := os.Stat(a.Store.TranslationFile(b.Slug, c.ID()))
 	if err != nil {
 		return true
 	}
-	orig, err := os.Stat(a.Store.ChapterPath(b.Slug, c.Number))
+	orig, err := os.Stat(a.Store.ChapterFile(b.Slug, c.ID()))
 	return err == nil && orig.ModTime().After(en.ModTime())
 }
 
@@ -133,8 +134,7 @@ func (a *Archiver) TranslateMeta(ctx context.Context, b *library.Book) error {
 	if !a.shouldTranslate(b) {
 		return nil
 	}
-	a.translateBook(ctx, b, Options{})
-	return a.Store.Save(b)
+	return a.translateBook(ctx, b)
 }
 
 func hasCJK(s string) bool {
@@ -146,24 +146,53 @@ func hasCJK(s string) bool {
 	return false
 }
 
-// translateBook puts the title, author and description into English
-// first (they're what you see), then the titles of the chapters this run
-// covers, keeping the originals. Each part runs only while it's still
-// untranslated.
-func (a *Archiver) translateBook(ctx context.Context, b *library.Book, opts Options) {
-	if !a.shouldTranslate(b) {
-		return
+// translateWaiting runs translateBook for a download. Only a full disk
+// stops the download; anything else is tried again later.
+func (a *Archiver) translateWaiting(ctx context.Context, b *library.Book) error {
+	if err := a.translateBook(ctx, b); fetch.IsDiskFull(err) {
+		return fetch.ErrDiskFull
 	}
+	return nil
+}
+
+// translateBook puts the title, author and description into English
+// first (they're what you see), then up to titleBatch chapter titles,
+// keeping the originals, and saves them. Each part runs only while it's
+// still untranslated. b is brought up to date with what was saved.
+func (a *Archiver) translateBook(ctx context.Context, b *library.Book) error {
+	if !a.shouldTranslate(b) {
+		return nil
+	}
+	var meta []string
 	if b.OriginalTitle != "" && b.Title == b.OriginalTitle {
 		got, err := translate.Texts(ctx, a.Translator, b.Language, b.Names, b.OriginalTitle, b.OriginalAuthor, b.OriginalDescription)
 		if err == nil { // else it stays in the original language; the next update tries again
-			if t := strings.TrimSpace(got[0]); t != "" {
-				b.Title = t
-			}
-			b.Author, b.Description = strings.TrimSpace(got[1]), strings.TrimSpace(got[2])
+			meta = got
 		}
 	}
-	a.translateChapterTitles(ctx, b, opts.From, opts.To)
+	titles := a.translateChapterTitles(ctx, b)
+	if meta == nil && len(titles) == 0 {
+		return nil
+	}
+	nb, err := a.Store.Update(b.Slug, func(nb *library.Book) error {
+		if meta != nil && nb.Title == nb.OriginalTitle {
+			if t := strings.TrimSpace(meta[0]); t != "" {
+				nb.Title = t
+			}
+			nb.Author, nb.Description = strings.TrimSpace(meta[1]), strings.TrimSpace(meta[2])
+		}
+		for i := range nb.Chapters {
+			c := &nb.Chapters[i]
+			if t, ok := titles[c.ID()]; ok && c.TitleOriginal == "" && c.Title == t[0] {
+				c.TitleOriginal, c.Title = t[0], t[1]
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		*b = *nb
+	}
+	return err
 }
 
 // titleBatch caps how many chapter titles one run translates up front, so
@@ -173,34 +202,34 @@ const titleBatch = 300
 
 // translateChapterTitles translates the titles of listed chapters that
 // aren't translated yet, so the contents page reads in English before the
-// chapters themselves are downloaded.
-func (a *Archiver) translateChapterTitles(ctx context.Context, b *library.Book, from, to int) {
-	var idx []int
+// chapters themselves are downloaded. It returns {original, English} by
+// chapter ID.
+func (a *Archiver) translateChapterTitles(ctx context.Context, b *library.Book) map[int][2]string {
+	var ids []int
 	var titles []string
-	for i, c := range b.Chapters {
-		if len(titles) >= titleBatch {
-			break
-		}
-		if (from > 0 && c.Number < from) || (to > 0 && c.Number > to) {
-			continue
-		}
-		if c.TitleOriginal == "" && c.Title != "" && hasCJK(c.Title) {
-			idx = append(idx, i)
-			titles = append(titles, c.Title)
+	// Chapters about to be downloaded first.
+	for _, wanted := range []bool{true, false} {
+		for _, c := range b.Chapters {
+			if len(titles) < titleBatch && c.Wanted == wanted && c.TitleOriginal == "" && c.Title != "" && hasCJK(c.Title) {
+				ids = append(ids, c.ID())
+				titles = append(titles, c.Title)
+			}
 		}
 	}
 	if len(titles) == 0 {
-		return
+		return nil
 	}
 	got, err := translate.Texts(ctx, a.Translator, b.Language, b.Names, titles...)
 	if err != nil {
-		return
+		return nil
 	}
-	for k, i := range idx {
+	out := map[int][2]string{}
+	for k, id := range ids {
 		if t := strings.TrimSpace(got[k]); t != "" && t != titles[k] {
-			b.Chapters[i].TitleOriginal, b.Chapters[i].Title = titles[k], t
+			out[id] = [2]string{titles[k], t}
 		}
 	}
+	return out
 }
 
 // TranslateChapter puts one saved chapter into English now and records it.
@@ -208,25 +237,31 @@ func (a *Archiver) TranslateChapter(ctx context.Context, b *library.Book, num in
 	if !a.shouldTranslate(b) {
 		return fmt.Errorf("this novel isn't set to be translated")
 	}
-	for i := range b.Chapters {
-		c := &b.Chapters[i]
-		if c.Number != num {
-			continue
-		}
-		if c.State != library.StateOK {
-			return fmt.Errorf("chapter %d isn't downloaded", num)
-		}
-		t := a.translateOne(ctx, b, num)
-		t.apply(c)
-		if err := a.Store.Save(b); err != nil {
-			return err
-		}
-		if !t.ok {
-			return errors.New(t.err)
+	c := b.ByNumber(num)
+	if c == nil {
+		return fmt.Errorf("no chapter %d", num)
+	}
+	if c.State != library.StateOK {
+		return fmt.Errorf("chapter %d isn't downloaded", num)
+	}
+	return a.translateID(ctx, b, c.ID())
+}
+
+// translateID translates the saved chapter with this ID and records it.
+func (a *Archiver) translateID(ctx context.Context, b *library.Book, id int) error {
+	t := a.translateOne(ctx, b, id)
+	if _, err := a.Store.Update(b.Slug, func(nb *library.Book) error {
+		if c := nb.ByID(id); c != nil {
+			t.apply(c)
 		}
 		return nil
+	}); err != nil {
+		return err
 	}
-	return fmt.Errorf("no chapter %d", num)
+	if !t.ok {
+		return errors.New(t.err)
+	}
+	return nil
 }
 
 // Untranslated counts saved chapters with no English copy yet.

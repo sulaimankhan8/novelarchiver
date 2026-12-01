@@ -28,16 +28,7 @@
 }
 
 /* ---------- top-bar pill and job card ---------- */
-.mjobs-pill {
-  display: inline-flex; align-items: center; gap: 8px; height: 36px; max-width: 280px; padding: 0 14px 0 10px;
-  border-radius: 999px; border: 1px solid var(--line-strong); background: var(--card); color: var(--ink);
-  font: 600 13px var(--sans); cursor: pointer;
-}
-.mjobs-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mjobs-pill { min-width: 0; flex: 0 1 auto; }
-.mjobs-pill__s { display: none; font-variant-numeric: tabular-nums; }
 .mg-busy__t { font-variant-numeric: tabular-nums; }
-.mjobs-pill:hover { background: var(--sunk-2); }
 .mg-job { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--card); }
 .mg-jobs .mg-job + .mg-job { margin-top: 8px; }
 .mg-job__head { display: flex; align-items: center; gap: 10px; }
@@ -262,7 +253,6 @@ body.reading #main { padding: 0; }
   .mg-st--bad { max-width: 140px; }
   .mg-rbar--top { flex-wrap: wrap; }
   .mg-modes { order: 3; width: 100%; }
-  .mjobs-pill { max-width: 150px; }
 }
 @media (max-width: 560px) {
   .mg-found { grid-template-columns: 88px minmax(0, 1fr); }
@@ -318,10 +308,6 @@ body.reading #main { padding: 0; }
 /* Phones: the download pill is a spinner and a number, and the wordmark
    steps aside while it shows, so the header always fits the screen. */
 @media (max-width: 640px) {
-  .mjobs-pill { padding: 0 10px 0 8px; gap: 6px; max-width: none; }
-  .mjobs-pill__t { display: none; }
-  .mjobs-pill__s { display: inline; }
-  .has-mjobs .top .brand span { display: none; }
 }
 @media (max-width: 640px) {
   /* "Chapters [1] to [97]" stays on one line in the phone sheet. */

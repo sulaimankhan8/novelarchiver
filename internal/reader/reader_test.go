@@ -108,3 +108,62 @@ func TestUntranslatedChapterTranslatesWhenOpened(t *testing.T) {
 		t.Fatalf("paused: should wait, not translate (calls %d)", calls)
 	}
 }
+
+// The reader opens at the line it was left at, and records places and read
+// marks. A late or bad one changes nothing.
+func TestPlaceAndReadMarks(t *testing.T) {
+	st, err := library.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &library.Book{Slug: "demo", Title: "Demo", Schema: library.Schema}
+	for i := 1; i <= 9; i++ {
+		b.Chapters = append(b.Chapters, library.Chapter{Number: i, Title: "Chapter", URL: "u", State: library.StateOK})
+		if i == 9 {
+			continue // not saved
+		}
+		if err := st.WriteChapter("demo", i, "<p>text</p>"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Chapters[8].State = library.StatePending
+	if err := st.Save(b); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{Store: st}
+	get := func(path string) (int, string) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		return rec.Code, rec.Body.String()
+	}
+	get("/library/demo/2")
+	if code, _ := get("/library/demo/place?ch=2&para=14&off=0.375"); code != 204 {
+		t.Fatalf("place: %d", code)
+	}
+	if _, page := get("/library/demo/2"); !strings.Contains(page, `data-para="14" data-off="0.375"`) {
+		t.Error("the page doesn't know where it was left")
+	}
+	if r := st.Reading("demo"); len(r.Read) != 0 {
+		t.Errorf("opening a chapter marked it read: %v", r.Read)
+	}
+	if code, _ := get("/library/demo/read?ch=2"); code != 204 || !st.Reading("demo").HasRead(2) {
+		t.Errorf("read: %d, %v", code, st.Reading("demo").Read)
+	}
+
+	get("/library/demo/7") // a jump
+	get("/library/demo/place?ch=2&para=99&off=0")
+	if r := st.Reading("demo"); r.Chapter != 7 || r.Para != 0 || r.Back == nil || r.Back.Para != 14 || len(r.Read) != 1 {
+		t.Errorf("after a jump and a late save: %+v, back %+v", r, r.Back)
+	}
+	for _, bad := range []string{"place?ch=7&para=-1&off=0", "place?ch=7&para=1&off=2", "place?ch=7&para=1&off=NaN", "place?ch=x", "read?ch=77", "read"} {
+		if code, _ := get("/library/demo/" + bad); code != 400 {
+			t.Errorf("%s: %d, want 400", bad, code)
+		}
+	}
+	if r := st.Reading("demo"); r.Chapter != 7 || r.Para != 0 {
+		t.Errorf("a bad request moved the place: %+v", r)
+	}
+	if _, page := get("/library/demo/9"); strings.Contains(page, "data-para=") || st.Reading("demo").Chapter != 7 {
+		t.Error("a chapter that isn't saved mustn't move the place")
+	}
+}

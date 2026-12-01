@@ -9,7 +9,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,8 +21,10 @@ import (
 	"novelarchiver/internal/browser"
 	"novelarchiver/internal/export"
 	"novelarchiver/internal/fetch"
+	"novelarchiver/internal/jobs"
 	"novelarchiver/internal/lang"
 	"novelarchiver/internal/library"
+	"novelarchiver/internal/manga"
 	"novelarchiver/internal/sites"
 	"novelarchiver/internal/source"
 	"novelarchiver/internal/translate"
@@ -30,13 +34,25 @@ import (
 type SiteBrowser interface {
 	fetch.Fetcher
 	Show(url string) error
+	// Verify opens the window at url for the person to complete the site's
+	// check, and waits until the site lets the app in (nil) or the window
+	// is closed (browser.ErrClosed).
+	Verify(ctx context.Context, url string) error
 	Close()
 }
 
-// Service holds the library, engine and the download queue.
+// Service holds the library, engine and the job list.
 type Service struct {
-	// Emit delivers UI events ("started", "status", "progress", "done",
-	// "error", "challenge", "queue", "backup"). Set it before starting jobs.
+	// Emit delivers UI events. Set it before StartJobs.
+	//
+	//	jobs        the job list changed (jobs.Snapshot)
+	//	chapter     a chapter's state was recorded (archiver.ChapterEvent)
+	//	checked     a check for new chapters ended (Checked)
+	//	downloaded  a download finished
+	//	edits       a check for edits finished
+	//	library     a book was added or changed
+	//	translated  a chapter was translated
+	//	backup      progress of a backup or restore
 	Emit func(event string, data any)
 	// NetworkOK reports whether downloads may use the current connection
 	// (Android: false on mobile data). nil means always.
@@ -48,18 +64,15 @@ type Service struct {
 	browser SiteBrowser
 	initErr error
 
-	mu       sync.Mutex
-	settings Settings
-	queue    []*job
-	cur      *job
-	curState *Current
-	running  bool
-	stopping bool
-	waiting  string
-	nextID   int
-	cancel   context.CancelFunc
-	lastDisc map[string]discovered
-	search   searchCache
+	jobs  *jobs.List
+	manga *manga.Service // for backups (nil: no manga)
+
+	mu           sync.Mutex
+	settings     Settings
+	lastDisc     map[string]discovered
+	cancelVerify context.CancelFunc // ends the check being waited for
+	stopLong     context.CancelFunc // stops the backup or restore
+	search       searchCache
 	// translator puts Chinese / Japanese / Korean novels into English.
 	translator *translate.Google
 	// tr translates saved chapters in the background, a few a minute.
@@ -80,18 +93,32 @@ func New(root string) *Service {
 		a.initErr = err
 		return a
 	}
+	// If a restore was cut off, put everything back first. A library that's
+	// part old and part restored mustn't be used.
+	a.store = store
+	if err := a.undoRestore(); err != nil {
+		a.store = nil
+		a.initErr = fmt.Errorf("a restore was cut off, and couldn't be undone yet: %w. Close any program using the library folder, then start InkShelfs again", err)
+		return a
+	}
+	_ = os.RemoveAll(a.besideLibrary("restore"))
 	userSites := filepath.Join(filepath.Dir(store.Root), "sites")
 	reg, err := sites.Load(userSites)
 	if err != nil {
+		a.store = nil
 		a.initErr = err
 		return a
 	}
 	httpF := fetch.NewHTTP(fetch.Options{})
-	a.store = store
 	a.engine = &source.Engine{Registry: reg, HTTP: httpF}
 	a.translator = translate.NewGoogle()
 	a.arch = &archiver.Archiver{Engine: a.engine, Store: store, Files: httpF, Translator: a.translator}
+	a.arch.Online = a.online
+	// Books from older versions first: everything after relies on it. One
+	// that can't be brought up to date is tried again before each change.
+	_ = store.MigrateAll()
 	a.loadSettings()
+	a.startJobs()
 	a.startTrickle()
 	return a
 }
@@ -116,22 +143,88 @@ func (a *Service) LibraryRoot() string {
 // Store exposes the library (for the reader handler).
 func (a *Service) Store() *library.Store { return a.store }
 
-// ChallengeMessage is what the UI shows when a human check is pending.
-const ChallengeMessage = "Please complete the 'Verify you are human' check in the site window. The download continues automatically."
-
-// Shutdown cancels the running job and closes the site browser.
+// Shutdown stops the jobs (they carry on next time) and closes the site
+// browser.
 func (a *Service) Shutdown() {
-	a.mu.Lock()
-	a.stopping = true
-	a.queue = nil
+	a.CancelVerify()
 	a.stopTrickle()
-	if a.cancel != nil {
-		a.cancel()
+	if a.jobs != nil {
+		a.jobs.Stop()
 	}
-	a.mu.Unlock()
 	if a.browser != nil {
 		a.browser.Close()
 	}
+}
+
+// Verify opens the site window so the person can complete a site's check.
+// When the site lets the app in, every job that was stopped by its check
+// carries on. It returns false if the window was closed first.
+func (a *Service) Verify(url string) (bool, error) {
+	if err := a.ready(); err != nil {
+		return false, err
+	}
+	if a.browser == nil {
+		return false, browser.ErrUnsupported
+	}
+	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+		return false, errors.New("that isn't a site's address")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.mu.Lock()
+	if a.cancelVerify != nil {
+		a.cancelVerify() // one at a time: the newest
+	}
+	a.cancelVerify = cancel
+	a.mu.Unlock()
+	err := a.browser.Verify(ctx, url)
+	switch {
+	case errors.Is(err, browser.ErrClosed), ctx.Err() != nil:
+		return false, nil
+	case err != nil:
+		return false, friendly(err)
+	}
+	a.jobs.Verified(url)
+	return true, nil
+}
+
+// CancelVerify closes a check that is being waited for ("Not now").
+func (a *Service) CancelVerify() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cancelVerify != nil {
+		a.cancelVerify()
+		a.cancelVerify = nil
+	}
+}
+
+// online reports whether there is an internet connection: whether any of a
+// few sites the app knows can be looked up. It's asked only when a request
+// has just failed.
+func (a *Service) online() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	found := make(chan bool, 4)
+	n := 0
+	for _, p := range a.engine.Registry.Profiles {
+		if n == cap(found) {
+			break
+		}
+		if len(p.Domains) == 0 {
+			continue
+		}
+		n++
+		go func(host string) {
+			addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+			found <- err == nil && len(addrs) > 0
+		}(p.Domains[0])
+	}
+	for ; n > 0; n-- {
+		if <-found {
+			return true
+		}
+	}
+	return false
 }
 
 // OpenSiteBrowser shows the site browser window at url, so the user can
@@ -144,39 +237,6 @@ func (a *Service) OpenSiteBrowser(url string) error {
 		return errors.New("enter a full https:// link")
 	}
 	return a.browser.Show(url)
-}
-
-// emit sends an event and remembers the running job's latest state, so
-// GetActivity can rebuild the download card after a page reload.
-func (a *Service) emit(event string, data any) {
-	a.mu.Lock()
-	if st := a.curState; st != nil {
-		switch event {
-		case "progress":
-			if p, ok := data.(archiver.Progress); ok {
-				cp := p
-				st.Progress = &cp
-				st.Challenge = ""
-				if p.Stage == "revising" {
-					st.Phase = "revising"
-				} else {
-					st.Phase = "downloading"
-				}
-			}
-		case "started":
-			st.Phase = "downloading"
-		case "status":
-			if m, ok := data.(map[string]any); ok {
-				st.Message, _ = m["message"].(string)
-			}
-		case "challenge":
-			if m, ok := data.(map[string]any); ok {
-				st.Challenge, _ = m["host"].(string)
-			}
-		}
-	}
-	a.mu.Unlock()
-	a.emitRaw(event, data)
 }
 
 func (a *Service) emitRaw(event string, data any) {
@@ -232,9 +292,34 @@ type NovelItem struct {
 	AddedAt    time.Time `json:"addedAt"`
 	UpdatedAt  time.Time `json:"updatedAt"`
 	CheckedAt  time.Time `json:"checkedAt"`
-	LastNew    int       `json:"lastNew"`
-	LastNewAt  string    `json:"lastNewAt,omitempty"`
 	CrawlMode  bool      `json:"crawlMode"`
+
+	// New chapters: how many, the numbers they run from and to, and how
+	// many of them are saved.
+	NewCount int `json:"newCount"`
+	NewFirst int `json:"newFirst,omitempty"`
+	NewLast  int `json:"newLast,omitempty"`
+	NewSaved int `json:"newSaved"`
+	// NewGet is how many of them can be downloaded now: not saved, paid,
+	// gone or already waiting. NewPaid is how many are paid on the site.
+	NewGet  int `json:"newGet"`
+	NewPaid int `json:"newPaid"`
+	// More: the site has no chapter list, and there's at least one more.
+	More    bool `json:"more"`
+	Waiting int  `json:"waiting"` // chapters waiting to download
+	KeepUp  bool `json:"keepUp"`
+	// ReadCount is how many chapters were read to the end; Finished, that
+	// every chapter that can be read was; NextUnread, what to read next.
+	ReadCount  int  `json:"readCount"`
+	Finished   bool `json:"finished"`
+	NextUnread int  `json:"nextUnread,omitempty"`
+	// Para and Off are the line in LastRead; Back is the place left by
+	// jumping to another chapter.
+	Para int            `json:"para,omitempty"`
+	Off  float64        `json:"off,omitempty"`
+	Back *library.Place `json:"back,omitempty"`
+	// CanGoBack names the site the book was changed from.
+	CanGoBack string `json:"canGoBack,omitempty"`
 }
 
 func (a *Service) item(b *library.Book) NovelItem {
@@ -270,10 +355,47 @@ func (a *Service) item(b *library.Book) NovelItem {
 	if b.Translating() && (it.UntranslatedCount > 0 || it.TitleUntranslated) {
 		it.Translation = a.translateStatus(b.Slug)
 	}
-	if b.Vars != nil {
-		fmt.Sscan(b.Vars["lastNew"], &it.LastNew)
-		it.LastNewAt = b.Vars["lastNewAt"]
+	it.More, it.Waiting, it.KeepUp = b.NextURL != "", b.WantedCount(), b.KeepUp
+	it.Para, it.Off, it.Back = r.Para, r.Off, r.Back
+	if b.Previous != nil {
+		it.CanGoBack = b.Previous.SiteName
 	}
+	can, read := 0, 0
+	first := 0 // the first unread chapter anywhere, for someone who skipped some
+	for _, c := range b.Chapters {
+		if c.New {
+			if it.NewCount == 0 {
+				it.NewFirst = c.Number
+			}
+			it.NewCount, it.NewLast = it.NewCount+1, c.Number
+			switch {
+			case c.State == library.StateOK:
+				it.NewSaved++
+			case c.State == library.StateLocked:
+				it.NewPaid++
+			case c.State != library.StateGone && !c.Wanted:
+				it.NewGet++
+			}
+		}
+		if c.State == library.StateLocked || c.State == library.StateGone {
+			continue
+		}
+		can++
+		if r.HasRead(c.ID()) {
+			read++
+			continue
+		}
+		if first == 0 {
+			first = c.Number
+		}
+		if it.NextUnread == 0 && c.Number >= r.Chapter {
+			it.NextUnread = c.Number
+		}
+	}
+	if it.NextUnread == 0 {
+		it.NextUnread = first
+	}
+	it.ReadCount, it.Finished = read, can > 0 && read == can
 	return it
 }
 
@@ -302,6 +424,7 @@ type NovelDetail struct {
 
 // ChapterRow is one TOC row for the details panel.
 type ChapterRow struct {
+	ID        int    `json:"id"`
 	Number    int    `json:"number"`
 	Title     string `json:"title"`
 	State     string `json:"state"`
@@ -311,6 +434,10 @@ type ChapterRow struct {
 	Words     int    `json:"words,omitempty"`
 	Revised   string `json:"revised,omitempty"`
 	Removed   bool   `json:"removed,omitempty"`
+	Waiting   bool   `json:"waiting,omitempty"`
+	New       bool   `json:"new,omitempty"`
+	Read      bool   `json:"read,omitempty"`
+	Original  bool   `json:"original,omitempty"` // not in English yet
 }
 
 // GetNovel returns a book with its chapter list.
@@ -323,11 +450,14 @@ func (a *Service) GetNovel(slug string) (*NovelDetail, error) {
 		return nil, err
 	}
 	d := &NovelDetail{NovelItem: a.item(b), ImageBytes: a.store.ImageBytes(b.Slug), Chapters: []ChapterRow{}}
+	r := a.store.Reading(b.Slug)
 	for _, c := range b.Chapters {
 		d.Chapters = append(d.Chapters, ChapterRow{
-			Number: c.Number, Title: c.Title, State: c.State, Error: c.Error,
+			ID: c.ID(), Number: c.Number, Title: c.Title, State: c.State, Error: c.Error,
 			ReaderURL: fmt.Sprintf("/library/%s/%d", b.Slug, c.Number), IsClean: c.State == library.StateOK,
 			Words: c.Words, Revised: c.Revised, Removed: c.Removed,
+			Waiting: c.Wanted, New: c.New, Read: r.HasRead(c.ID()),
+			Original: c.State == library.StateOK && b.Translating() && !c.Translated,
 		})
 	}
 	return d, nil
@@ -378,6 +508,12 @@ type DiscoverResult struct {
 	// Chinese / Japanese / Korean novel (nil for English novels, or when
 	// translation failed).
 	English *EnglishInfo `json:"english,omitempty"`
+	// CheckURL is set, and nothing else, when the site wants the person to
+	// verify first: call Verify with it, then try again.
+	CheckURL string `json:"checkUrl,omitempty"`
+	// Owned is a novel in the library that this one is, or may be, from
+	// another site.
+	Owned *Owned `json:"owned,omitempty"`
 }
 
 // EnglishInfo is a foreign novel's details, translated.
@@ -393,7 +529,11 @@ func (a *Service) DiscoverNovel(url string) (*DiscoverResult, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
-	n, err := a.discover(context.Background(), url)
+	n, err := a.discoverWith(context.Background(), url, nil)
+	var check *fetch.CheckError
+	if errors.As(err, &check) {
+		return &DiscoverResult{CheckURL: check.URL}, nil
+	}
 	if err != nil {
 		return nil, friendly(err)
 	}
@@ -403,6 +543,8 @@ func (a *Service) DiscoverNovel(url string) (*DiscoverResult, error) {
 		if b, err := a.store.Load(slug); err == nil {
 			res.Downloaded, _, _, _ = b.Counts()
 		}
+	} else {
+		res.Owned = a.shelf().find(append([]string{n.Title}, n.AltNames...), n.Author)
 	}
 	res.CoverData = a.coverData(n)
 	if lang.NeedsTranslation(n.Language) && a.translator != nil {
@@ -415,14 +557,8 @@ func (a *Service) DiscoverNovel(url string) (*DiscoverResult, error) {
 	return res, nil
 }
 
-func (a *Service) discover(ctx context.Context, url string) (*source.Novel, error) {
-	return a.discoverWith(ctx, url, func(msg string) {
-		a.emit("status", map[string]any{"message": msg})
-	})
-}
-
-// discoverWith is discover with its own progress callback (nil: silent),
-// sharing discover's 10-minute cache.
+// discoverWith reads a novel's page and chapter list, or returns what it
+// read in the last 10 minutes. status (may be nil) says how it's going.
 func (a *Service) discoverWith(ctx context.Context, url string, status source.StatusFunc) (*source.Novel, error) {
 	key := strings.TrimSpace(url)
 	a.mu.Lock()
@@ -439,58 +575,6 @@ func (a *Service) discoverWith(ctx context.Context, url string, status source.St
 	a.lastDisc[key] = discovered{n, time.Now()}
 	a.mu.Unlock()
 	return n, nil
-}
-
-// ScrapeOptions come from the download form.
-type ScrapeOptions struct {
-	URL          string `json:"url"`
-	StartChapter int    `json:"startChapter"`
-	EndChapter   int    `json:"endChapter"`
-	Concurrency  int    `json:"concurrency"`
-	Force        bool   `json:"force"`
-	SkipImages   bool   `json:"skipImages"`
-	// FromPasted: when a chapter link was pasted, start from that chapter.
-	FromPasted bool `json:"fromPasted"`
-}
-
-// StartScrape queues a download (discovering again if the preview is
-// stale). Progress arrives as "started/status/progress/done/error"; the
-// queue as "queue". Returns {"status": "started"|"queued"|"running", "id"}.
-func (a *Service) StartScrape(opts ScrapeOptions) (map[string]any, error) {
-	if err := a.ready(); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(opts.URL) == "" {
-		return nil, errors.New("paste a novel or chapter link first")
-	}
-	j := &job{Kind: "download", URL: strings.TrimSpace(opts.URL), Opts: opts}
-	a.mu.Lock()
-	if d, ok := a.lastDisc[j.URL]; ok {
-		j.Title = d.novel.Title
-		if slug := a.store.FindByURL(d.novel.URL); slug != "" {
-			if b, err := a.store.Load(slug); err == nil {
-				j.Cover = a.coverPath(b)
-			}
-		}
-	}
-	a.mu.Unlock()
-	if j.Title == "" {
-		j.Title = j.URL
-	}
-	return a.enqueue(j)
-}
-
-// RetryNovel queues a full update of a stored novel: details, poster, new
-// and missing chapters, then (per settings) revised chapters.
-func (a *Service) RetryNovel(slug string) (map[string]any, error) {
-	if err := a.ready(); err != nil {
-		return nil, err
-	}
-	b, err := a.store.Load(slug)
-	if err != nil {
-		return nil, err
-	}
-	return a.enqueue(&job{Kind: "update", Slug: b.Slug, Title: b.Title, URL: b.URL, Cover: a.coverPath(b)})
 }
 
 // TranslatePause is how long Google has asked the app to wait (0: none).
@@ -546,53 +630,67 @@ func (a *Service) TranslateChapter(ctx context.Context, slug string, n int) erro
 	return err
 }
 
-// RetryMissing queues a quick job that downloads only the chapters whose
-// last download failed. Saved chapters aren't re-checked and chapters you
-// never chose (a range download) aren't added, so retrying three failed
-// chapters takes seconds, not a full pass over the novel.
-func (a *Service) RetryMissing(slug string) (map[string]any, error) {
-	if err := a.ready(); err != nil {
-		return nil, err
-	}
-	b, err := a.store.Load(slug)
-	if err != nil {
-		return nil, err
-	}
-	return a.enqueue(&job{Kind: "update", Quick: true, Slug: b.Slug, Title: b.Title, URL: b.URL, Cover: a.coverPath(b)})
-}
-
-// UpdateNovel is RetryNovel under the name the new UI uses.
-func (a *Service) UpdateNovel(slug string) (map[string]any, error) { return a.RetryNovel(slug) }
-
-// CleanNovel is kept for older UIs; it means "update".
-func (a *Service) CleanNovel(slug string) (map[string]any, error) { return a.RetryNovel(slug) }
-
-// RedownloadNovel queues a forced re-download of every chapter.
-func (a *Service) RedownloadNovel(slug string) (map[string]any, error) {
-	if err := a.ready(); err != nil {
-		return nil, err
-	}
-	b, err := a.store.Load(slug)
-	if err != nil {
-		return nil, err
-	}
-	input := b.URL
-	if input == "" {
-		input = b.FirstChapterURL
-	}
-	a.mu.Lock()
-	delete(a.lastDisc, strings.TrimSpace(input))
-	a.mu.Unlock()
-	return a.enqueue(&job{Kind: "download", URL: input, Title: b.Title, Cover: a.coverPath(b),
-		Opts: ScrapeOptions{URL: input, Force: true, Concurrency: a.GetSettings().speed()}})
-}
-
-// SetReading records the reader's place (also done by the reader itself).
+// SetReading records the chapter that was opened (also done by the reader).
 func (a *Service) SetReading(slug string, chapter int) error {
 	if err := a.ready(); err != nil {
 		return err
 	}
 	return a.store.SetReading(slug, chapter)
+}
+
+// SetLine records the line being read: the paragraph at the top of the
+// screen, and how far through it the top is (0 to 1).
+func (a *Service) SetLine(slug string, chapter, para int, off float64) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	return a.store.SetLine(slug, chapter, para, off)
+}
+
+// MarkRead marks chapters from..to (inclusive) read or unread.
+func (a *Service) MarkRead(slug string, from, to int, read bool) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	return a.store.MarkRead(slug, from, to, read)
+}
+
+// GoBack returns to the place left by jumping to another chapter, and
+// returns its chapter number (0: there was none). DropBack forgets it.
+func (a *Service) GoBack(slug string) (int, error) {
+	if err := a.ready(); err != nil {
+		return 0, err
+	}
+	return a.store.GoBack(slug)
+}
+
+// DropBack forgets the place left by jumping to another chapter.
+func (a *Service) DropBack(slug string) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	return a.store.DropBack(slug)
+}
+
+// ClearNew takes the New label off all of a novel's chapters.
+func (a *Service) ClearNew(slug string) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	return a.store.ClearNew(slug)
+}
+
+// SetKeepUp sets whether new chapters are downloaded when they're found.
+// Turning it on downloads nothing by itself.
+func (a *Service) SetKeepUp(slug string, on bool) error {
+	if err := a.ready(); err != nil {
+		return err
+	}
+	_, err := a.store.Update(slug, func(b *library.Book) error {
+		b.KeepUp = on
+		return nil
+	})
+	return err
 }
 
 // AuditNovel reports chapter states.
@@ -624,20 +722,16 @@ func (a *Service) untranslated(b *library.Book) int {
 	return a.arch.Untranslated(b)
 }
 
-// DeleteNovel removes a novel and all its files.
+// DeleteNovel stops a novel's jobs, then removes it and all its files.
 func (a *Service) DeleteNovel(slug string) (map[string]any, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
-	a.mu.Lock()
-	busy := a.cur != nil && a.cur.Slug == slug
-	a.mu.Unlock()
-	if busy {
-		return nil, errors.New("this novel is downloading. Stop the download first")
-	}
+	a.jobs.Drop(Novel, slug)
 	if err := a.store.DeleteBook(slug); err != nil {
 		return nil, err
 	}
+	a.emitRaw("library", map[string]any{"slug": slug, "deleted": true})
 	return map[string]any{"success": true, "slug": slug}, nil
 }
 
@@ -664,44 +758,17 @@ func (a *Service) DeleteImages(slug string) (map[string]any, error) {
 	return map[string]any{"sizeBytes": a.store.Size(slug)}, nil
 }
 
-// CancelTask stops the running job (the queue carries on with the next).
-func (a *Service) CancelTask() error {
-	a.mu.Lock()
-	cancel := a.cancel
-	a.mu.Unlock()
-	if cancel != nil {
-		cancel()
-		a.emit("status", map[string]any{"message": "Stopping… chapters already saved are kept."})
-	}
-	return nil
-}
-
-// fail reports a job that ended early: "stopped" when the user cancelled,
-// "error" otherwise. Both carry the novel so the UI can offer Resume.
-func (a *Service) fail(ctx context.Context, err error, j *job) {
-	info := map[string]any{"kind": j.Kind, "slug": j.Slug, "title": j.Title, "url": j.URL}
-	if b, lerr := a.store.Load(j.Slug); j.Slug != "" && lerr == nil {
-		ok, failed, locked, _ := b.Counts()
-		info["ok"], info["failed"], info["locked"], info["total"] = ok, failed, locked, len(b.Chapters)
-	}
-	if ctx.Err() != nil {
-		info["message"] = "Stopped. Everything so far is saved."
-		a.emit("stopped", info)
-		return
-	}
-	info["message"] = friendly(err).Error()
-	a.emit("error", info)
-}
-
 // friendly turns engine errors into messages a reader understands.
 func friendly(err error) error {
 	switch {
 	case errors.Is(err, fetch.ErrNeedsBrowser), errors.Is(err, browser.ErrUnsupported):
 		return fmt.Errorf("%v. The site browser isn't available on this platform yet", err)
-	case errors.Is(err, browser.ErrChallengeTimeout):
-		return errors.New("the site's 'Verify you are human' check wasn't completed. Press Update to try again")
+	case errors.Is(err, fetch.ErrOffline):
+		return errors.New("You're offline. Check your internet connection, then try again.")
+	case fetch.IsDiskFull(err):
+		return errors.New("Storage is full. Free up some space, then try again.")
 	case errors.Is(err, browser.ErrClosed):
-		return errors.New("the site browser window was closed. Press Update to resume; it reopens automatically")
+		return errors.New("the site window was closed. Try again; it reopens by itself")
 	case errors.Is(err, fetch.ErrBlocked):
 		return errors.New("the site showed a bot check or refused access. Open it in your browser to confirm it works, then try again")
 	}

@@ -68,8 +68,10 @@ func (s *Service) saveOffline() {
 	}
 }
 
-// dequeueOffline drops a chapter from the queue. Callers hold s.mu.
+// dequeueOffline drops a chapter (by number) from the queue. Callers hold
+// s.mu.
 func (s *Service) dequeueOffline(ref ChapterRef) bool {
+	ref = s.Cache.id(ref)
 	for i, r := range s.offline {
 		if r == ref {
 			s.offline = append(s.offline[:i], s.offline[i+1:]...)
@@ -146,8 +148,8 @@ func (s *Service) OfflineStatus(slug string) (OfflineStatus, error) {
 	s.mu.Lock()
 	s.loadOffline()
 	for _, r := range s.offline {
-		if r.Slug == slug {
-			st.Queued = append(st.Queued, r.Chapter)
+		if n := s.Cache.number(r).Chapter; r.Slug == slug && n > 0 {
+			st.Queued = append(st.Queued, n)
 		}
 	}
 	if s.running != nil && s.running.slug == slug {
@@ -208,8 +210,8 @@ func (s *Service) PrepareOffline(slug string, count int) (OfflineStatus, error) 
 	}
 	for _, ch := range chs {
 		ref := ChapterRef{slug, ch}
-		if !queued[ref] && !s.Cache.IsPinned(ref) {
-			s.offline = append(s.offline, ref)
+		if id := s.Cache.id(ref); !queued[id] && !s.Cache.IsPinned(ref) {
+			s.offline = append(s.offline, id)
 		}
 	}
 	s.saveOffline()
@@ -301,7 +303,12 @@ func (s *Service) WaitOffline(ctx context.Context) {
 func (s *Service) pickOffline() (job, bool) {
 	s.loadOffline()
 	for len(s.offline) > 0 {
-		ref := s.offline[0]
+		ref := s.Cache.number(s.offline[0])
+		if ref.Chapter == 0 { // the book no longer has it
+			s.offline = s.offline[1:]
+			s.saveOffline()
+			continue
+		}
 		j := job{slug: ref.Slug, ch: ref.Chapter, prefetch: true}
 		if _, failed := s.errs[j.id()]; failed {
 			s.dequeueOffline(ref) // can't be rendered (no text): skip it

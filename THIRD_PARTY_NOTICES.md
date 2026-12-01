@@ -16,3 +16,12 @@ Every downloaded file is checked against the SHA-256 pinned in those manifests b
 InkShelfs does not use or ship the Phonon 40m models, which are licensed CC BY-NC 4.0.
 
 The Apache License 2.0 is at <https://www.apache.org/licenses/LICENSE-2.0>. The MIT License text is in the copy listed above.
+
+## Fonts
+
+These are part of InkShelfs on Windows and Android. Both are from [Fontsource](https://fontsource.org) 5.3.0, under the SIL Open Font License 1.1. Each licence is included with its font, in `frontend/ui/fonts`.
+
+| Font | Copyright | License |
+|---|---|---|
+| **Inter** | 2016 [The Inter Project Authors](https://github.com/rsms/inter) | `Inter-LICENSE.txt` |
+| **Newsreader** | 2020 [The Newsreader Project Authors](https://github.com/productiontype/Newsreader) | `Newsreader-LICENSE.txt` |

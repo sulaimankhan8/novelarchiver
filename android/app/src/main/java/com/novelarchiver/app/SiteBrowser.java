@@ -42,6 +42,8 @@ public class SiteBrowser implements BrowserDriver {
     private volatile String curUrl = "";
     private volatile String curTitle = "";
     private volatile String loadError = null;
+    /** Told the address of the page that's showing. */
+    java.util.function.Consumer<String> onAddress;
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     SiteBrowser(Activity activity, WebView view, View panel) {
@@ -81,6 +83,7 @@ public class SiteBrowser implements BrowserDriver {
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 curUrl = url;
                 curTitle = "";
+                if (onAddress != null && url != null) onAddress.accept(url);
             }
 
             @Override
@@ -192,5 +195,11 @@ public class SiteBrowser implements BrowserDriver {
     @Override
     public void show(boolean visible) {
         activity.runOnUiThread(() -> panel.setVisibility(visible ? View.VISIBLE : View.GONE));
+    }
+
+    /** False once the reader has closed it (Done or Back). */
+    @Override
+    public boolean visible() {
+        return panel.getVisibility() == View.VISIBLE;
     }
 }

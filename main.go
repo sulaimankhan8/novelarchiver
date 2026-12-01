@@ -22,6 +22,28 @@ import (
 //go:embed all:frontend
 var assets embed.FS
 
+// startPage is what the app opens: ui.html, the new screens, or index.html,
+// the old ones. Android has its own setting, start_page in strings.xml. To
+// build an app with the old ones:
+//
+//	go build -tags desktop,production -ldflags "-H windowsgui -X main.startPage=index.html"
+var startPage = "ui.html"
+
+// openPage serves a page as the app's first one. It's still asked for as /
+// or /index.html, as those are where Wails adds the scripts pages need to
+// reach the app.
+func openPage(page string) assetserver.Middleware {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+				r = r.Clone(r.Context())
+				r.URL.Path = "/" + page
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func main() {
 	app := NewApp()
 
@@ -72,11 +94,13 @@ func main() {
 		MinWidth:  360,
 		MinHeight: 520,
 		AssetServer: &assetserver.Options{
-			Assets:  assets,
-			Handler: handler,
+			Assets:     assets,
+			Handler:    handler,
+			Middleware: openPage(startPage),
 		},
 		BackgroundColour: &options.RGBA{R: 14, G: 18, B: 22, A: 255},
 		OnStartup:        app.startup,
+		OnBeforeClose:    app.beforeClose,
 		OnShutdown:       app.shutdown,
 		Bind:             []interface{}{app, app.manga},
 		Windows: &windows.Options{

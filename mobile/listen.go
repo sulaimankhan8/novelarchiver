@@ -175,14 +175,10 @@ func (c *Core) callListen(method string, str func(int) string, num func(int) int
 		return nil, errNoListen, true
 	}
 	switch method {
-	case "Listen.Status": // [slug, chapter, posMs, rate*100]: render it (and the next) and report
+	case "Listen.Status": // [slug, chapter]: render it (and the next) and report
 		slug, n := str(0), num(1)
 		c.listen.Want(slug, n)
-		rate := 1.0
-		if r := num(3); r > 0 {
-			rate = float64(r) / 100
-		}
-		out := nativeStatus{Status: c.listen.StatusAt(slug, n, num(2), rate)}
+		out := nativeStatus{Status: c.listen.Status(slug, n)}
 		if ch := out.Chapter; ch != nil && len(ch.Blocks) > 0 {
 			if p, err := c.listen.BlockPath(slug, n, ch.Blocks[0].File); err == nil {
 				out.Dir = filepath.Dir(p)
@@ -269,6 +265,7 @@ func (c *Core) callListen(method string, str func(int) string, num func(int) int
 		// lets chapters heard to the end go first.
 		if num(3) == 1 {
 			c.listen.Finished(slug, n)
+			_ = c.svc.Store().MarkRead(slug, n, n, true)
 		} else {
 			c.listen.Touch(slug, n)
 		}

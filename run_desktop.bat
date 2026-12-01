@@ -1,3 +1,3 @@
 @echo off
-title NovelArchiver Desktop
-start "" "%~dp0NovelArchiver.exe"
+title InkShelfs Desktop
+start "" "%~dp0InkShelfs.exe"
