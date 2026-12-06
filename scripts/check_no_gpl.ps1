@@ -3,7 +3,7 @@
 # espeak, so neither may ever be linked in: shipping them would put the app
 # under the GPL. Run by build_voice.ps1 and build_apk.ps1 on what they build.
 #
-#   .\check_no_gpl.ps1 build\voice\inkshelfs-voice.exe build\voice\ptts_ffi.dll
+#   .\scripts\check_no_gpl.ps1 build\voice\inkshelfs-voice.exe build\voice\ptts_ffi.dll
 param([Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)][string[]]$Files)
 $bad = @()
 foreach ($f in $Files) {

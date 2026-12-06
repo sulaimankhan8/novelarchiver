@@ -135,8 +135,11 @@
   // ---- theme
   const lightMode = matchMedia('(prefers-color-scheme: light)');
   const themeOf = (t) => (t === 'light' || t === 'sepia' || t === 'dark' ? t : lightMode.matches ? 'light' : 'dark');
+  // Style: Midnight (blue-black and gold) or Paper (black and white).
+  const styleOf = () => (store.text('ink-style') === 'paper' ? 'paper' : 'midnight');
   function applyTheme() {
     document.documentElement.dataset.theme = themeOf(store.text('na-theme'));
+    document.documentElement.dataset.style = styleOf();
     emit('theme');
     bars();
   }
@@ -265,15 +268,21 @@
     p.remove();
     document.documentElement.style.setProperty('--rowh', rowHeight + 'px');
   }
-  function longList(scroller, box, o) { // o: make() a row, fill(row, i)
+  // scroller is what scrolls the list, or a function saying which one does
+  // now (a book's whole page on a phone, its list on a wide screen); then
+  // o.watch lists every one it can be.
+  function longList(scroller, box, o) { // o: make() a row, fill(row, i), watch?
     if (!rowHeight) measureRows();
+    const sc = typeof scroller === 'function' ? scroller : () => scroller;
+    // Where the list starts in what scrolls it, whatever is in between.
+    const boxTop = (s) => box.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop;
     const rows = new Map(); // index -> row
     let count = 0, height = rowHeight, drawn = -1, screens = 0, tidying = 0, way = 0, was = 0;
     function draw(refill) {
-      const h = scroller.clientHeight;
+      const scroller = sc(), h = scroller.clientHeight;
       if (!h) return;
       if (height !== rowHeight) { height = rowHeight; box.style.height = count * height + 'px'; rows.forEach((r, i) => { r.style.transform = `translateY(${i * height}px)`; }); }
-      const y = scroller.scrollTop, screen = Math.ceil(h / height) + 1, first = clamp(Math.floor((y - box.offsetTop) / height), 0, Math.max(0, count - 1));
+      const y = scroller.scrollTop, screen = Math.ceil(h / height) + 1, first = clamp(Math.floor((y - boxTop(scroller)) / height), 0, Math.max(0, count - 1));
       if (!refill && rows.size && screen === screens && Math.abs(first - drawn) < 2) return;
       if (Math.abs(y - was) > height) way = y > was ? 1 : -1;
       was = y;
@@ -318,16 +327,17 @@
       rows.forEach((r, i) => { if (i >= n) { r.remove(); rows.delete(i); } else attr(r, 'aria-setsize', n); });
       draw(true);
     }
-    const top = (i) => box.offsetTop + i * height;
-    scroller.addEventListener('scroll', () => draw(false), { passive: true });
-    new ResizeObserver(() => draw(false)).observe(scroller);
+    const top = (i) => boxTop(sc()) + i * height;
+    const seen = new ResizeObserver(() => draw(false));
+    (o.watch || [sc()]).forEach((s) => { s.addEventListener('scroll', () => draw(false), { passive: true }); seen.observe(s); });
     return {
       show, draw,
       refresh: () => draw(true),
       row: (i) => rows.get(i),
       // Puts row i near the top, with the one before it showing.
-      go(i) { scroller.scrollTop = Math.max(0, top(i) - height); draw(false); },
-      sees: (i) => top(i) >= scroller.scrollTop - height / 2 && top(i) + height / 2 <= scroller.scrollTop + scroller.clientHeight,
+      // o.above is how much of what scrolls is covered at its top (a bar).
+      go(i) { const s = sc(); s.scrollTop = Math.max(0, top(i) - height - (o.above ? o.above() : 0)); draw(false); },
+      sees: (i) => { const s = sc(), above = o.above ? o.above() : 0; return top(i) >= s.scrollTop + above - height / 2 && top(i) + height / 2 <= s.scrollTop + s.clientHeight; },
     };
   }
 
@@ -549,7 +559,43 @@
     setTimeout(() => hush(node), acts.length ? 7000 : 4000);
     return { close: () => hush(node) };
   }
-  const oops = (e) => say((e && e.message) || 'Something went wrong');
+  // ---- problems, in words people use
+  // An error becomes a title, what to do about it, a few words for a list
+  // ("Failed · no connection"), and whether trying again could help. Never
+  // links, codes or the program's own words.
+  function plain(e) {
+    const m = String((e && (e.message || e)) || '').replace(/^Error:\s*/, '').trim();
+    const is = (re) => re.test(m);
+    const said = (title, text, short, again) => ({ title, text, short, again, detail: m });
+    if (!m) return said('Something went wrong', 'Try again.', 'something went wrong', true);
+    if (is(/waiting for inkshelfs to be open|open inkshelfs to continue/i)) return said('Waiting for InkShelfs', 'This site’s downloads carry on when InkShelfs is open.', 'waiting for InkShelfs', false);
+    if (is(/no such host|network is unreachable|connection (refused|reset|aborted|closed)|broken pipe|i\/o timeout|timed? ?out|deadline exceeded|client\.timeout|failed to fetch|err_internet|err_name_not_resolved|err_network|err_address|err_connection|unexpected eof|\beof\b|offline|waiting for internet|no internet/i)) {
+      return said('No connection', 'InkShelfs couldn’t reach the site. Check your internet. Downloads carry on by themselves when it’s back.', 'no connection', true);
+    }
+    if (is(/http 429|too many requests/i)) return said('The site asked to slow down', 'It’s had too many requests. Wait a minute, then try again.', 'the site asked to slow down', true);
+    if (is(/http 5\d\d|bad gateway|service unavailable|gateway time/i)) return said('The site isn’t answering', 'It may be busy or down for a while. Try again in a few minutes.', 'the site isn’t answering', true);
+    if (is(/http 40[13]|blocked|bot check|verify you are human|access denied|forbidden/i)) return said('The site blocked InkShelfs', 'Open the site window, complete its check, then try again.', 'blocked by the site', true);
+    if (is(/http 404|not found/i)) return said('Not found on the site', 'The site may have moved or removed it.', 'not on the site', false);
+    if (is(/no space|disk full|storage is full|enospc/i)) return said('Your storage is full', 'Free some space, then try again. Everything you’ve saved is still there.', 'storage is full', true);
+    // The app's own messages are already written for people: keep them,
+    // without links. Anything that reads like code is said simply instead.
+    const clean = m.replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').replace(/\s+([.,:;])/g, '$1').trim();
+    if (!clean || /[{}<>\\]|\b(nil|panic|goroutine|exception|errno|syscall|0x[0-9a-f]+)\b|^[a-z]+ "[^"]*":|\w+\.\w+\(|: [a-z]+ [a-z]+: /i.test(m)) {
+      return said('Something went wrong', 'Try again. If it keeps happening, the site may have changed.', 'something went wrong', true);
+    }
+    const head = clean.charAt(0).toUpperCase() + clean.slice(1);
+    return clean.length <= 64 ? said(head.replace(/\.$/, ''), '', clean.replace(/\.$/, '').toLowerCase(), false) : said('That didn’t work', head, 'didn’t work', false);
+  }
+  // Something didn't work: said in a pop-up you close, or try again from.
+  // The same one twice in a row isn't shown again.
+  let alerting = '';
+  function oops(e, again) {
+    const p = plain(e), key = p.title + '\n' + p.text;
+    if (alerting === key) return;
+    alerting = key;
+    sheet({ alert: true, title: p.title, text: p.text, items: [], cancel: again ? 'Close' : 'OK', go: again ? 'Try again' : '', run: again || null,
+      closed: () => { if (alerting === key) alerting = ''; } });
+  }
   // Clear of the tabs, the players and the reader's controls.
   function placeSay() {
     const l = layers[layers.length - 1];
@@ -747,6 +793,7 @@
       enter: () => { const go = $('[data-do="go"]', foot); if (go && !go.disabled) go.click(); },
     });
     now = make();
+    if (now.alert) root.classList.add('alert'); // a pop-up in the middle
     const menu = isMenu(now);
     if (menu) {
       root.classList.add('menu');
@@ -779,7 +826,8 @@
     return l;
   }
   // Resolves to true only if the main button was pressed.
-  const ask = (o) => new Promise((done) => sheet(Object.assign({ cancel: 'Cancel', items: [] }, o, { closed: done })));
+  // A question is a pop-up in the middle, unless it's a list of choices.
+  const ask = (o) => new Promise((done) => sheet(Object.assign({ cancel: 'Cancel', items: [], alert: !(o.items && o.items.length) }, o, { closed: done })));
 
   // Takes the tabs' place while you choose several things.
   function foot(o) { // o: { text, acts: [label, run, tone], cancel, all? } or null
@@ -827,7 +875,7 @@
     $, $$, sleep, esc, el, num, many, clamp, set, attr, ago, size, again, store, icon, setIcon, act, actHTML, taps,
     api, manga, on, hook, emit, fromApp, themeOf, applyTheme, tint, cover, paintCover, look, longList, TABS,
     setPage, push, dropPages, goTab, showTop, findPage, topPage, tab: () => tab, back, openLayer, closeLayer, layer, layers,
-    remember, remembering, foot, bars, say, oops, sheet, ask, listPage, stacks, dropTop,
+    remember, remembering, foot, bars, say, oops, plain, sheet, ask, listPage, stacks, dropTop,
     desktop, wide, takePage, swapPages, placeSay,
   });
 })();

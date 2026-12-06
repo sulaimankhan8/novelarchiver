@@ -343,11 +343,12 @@
       if (!wait) return;
       const j = data.jobs.find((x) => x.slug === slug && x.media !== 'manga' && x.kind === 'open');
       let text = `Downloading chapter ${num(wait.number)}…`, act = null, busy = true;
-      if (wait.error) { text = `Couldn’t download it: ${wait.error}`; busy = false; act = ['Try again', () => read(slug, wait.number)]; }
+      if (wait.error) { text = `Couldn’t download it · ${Ink.plain(wait.error).short}`; busy = false; act = ['Try again', () => read(slug, wait.number)]; }
       else if (j && j.state === 'needs') { text = 'The site asks you to verify.'; busy = false; act = ['Verify', () => Ink.verify(j.checkUrl)]; }
-      else if (j && j.state === 'problem') { text = j.error || 'It stopped.'; busy = false; act = ['Try again', () => Ink.job('resume', j.id)]; }
+      else if (j && j.state === 'problem') { text = j.error ? Ink.plain(j.error).title : 'It stopped.'; busy = false; act = ['Try again', () => Ink.job('resume', j.id)]; }
       else if (j && j.state === 'paused') { text = 'This download is paused.'; busy = false; act = ['Resume', () => Ink.job('resume', j.id)]; }
       else if (j && j.state === 'waiting' && j.why) text = Ink.WHY[j.why] || text;
+      else if (j && j.why === 'stalled') text = Ink.WHY.stalled;
       const box = $('.rd-wait', art), key = text + (act ? act[0] : '');
       if (!box || box.key === key) return;
       box.key = key;
@@ -770,12 +771,29 @@
     dress(root);
     return {
       slug, layer, show, showWait, close, wants,
+      failed: (n, e) => { if (wait && wait.number === n && !wait.error) { wait.error = e || 'the site didn’t answer'; paintWait(); } },
       shown: () => Ink.layers.includes(layer),
       at: () => (wait ? 0 : d && d.number), waiting: () => (wait ? wait.number : 0), saveLine: save,
       focus: () => view.focus({ preventScroll: true }), setBars,
       redress: () => keep(() => dress(root)),
       move, listen: listenHere, repaint: paintBars,
     };
+  }
+
+  // A chapter being waited for may have finished before the reader began
+  // waiting (the site said "not found" at once): if nothing is getting it
+  // any more, show what happened instead of "Downloading" for ever.
+  async function settle(slug, n, query, mine) {
+    try {
+      await new Promise((f) => setTimeout(f, 400));
+      const jobs = (await api('GetJobs')).jobs || [];
+      if (mine !== asked || !R || R.slug !== slug || R.waiting() !== n) return;
+      if (jobs.some((j) => j.slug === slug && j.media !== 'manga' && j.state !== 'paused' && j.state !== 'problem' && j.state !== 'needs')) return; // still coming: the event will say
+      const d = await Ink.text.part(slug, n, query);
+      if (mine !== asked || !R || R.waiting() !== n) return;
+      if (d.saved) read(slug, n, { waited: true });
+      else R.failed(n, d.error || (d.state === 'gone' ? 'HTTP 404' : ''));
+    } catch (e) { /* the event may still come */ }
   }
 
   // Opens a chapter: here if it's this book, or over everything else.
@@ -820,6 +838,7 @@
       } else if (waits) R.showWait(n, d.title || `Chapter ${n}`);
       else R.show(d, o);
       if (!data.details.has(slug)) Ink.detail(slug).catch(() => {});
+      if (waits) settle(slug, n, query, mine);
       Ink.emit('moved');
       Ink.remember();
       return true;

@@ -103,6 +103,9 @@ func New(libraryDir string, events Events, driver BrowserDriver) (*Core, error) 
 // mobile data before "Only on Wi-Fi" is known. Calling it again does
 // nothing.
 func (c *Core) Start() {
+	// The app's screen is open, so the site window is back: downloads that
+	// waited for it carry on. (CoreHost calls Start each time one opens.)
+	c.svc.WindowBack()
 	c.startOnce.Do(func() {
 		if c.manga != nil {
 			c.manga.AddLeftovers()
@@ -117,18 +120,23 @@ func (c *Core) Start() {
 	})
 }
 
-// Network is implemented in Java: Unmetered is true on Wi-Fi/Ethernet.
+// Network is implemented in Java: Unmetered is true on Wi-Fi/Ethernet, and
+// Connected while the phone has a network that reaches the internet.
 type Network interface {
 	Unmetered() bool
+	Connected() bool
 }
 
-// SetNetwork lets "only on Wi-Fi" pause downloads on mobile data.
+// SetNetwork lets "only on Wi-Fi" pause downloads on mobile data, and lets
+// downloads see at once that the connection went (they wait for it).
 func (c *Core) SetNetwork(n Network) {
 	if n == nil {
 		c.svc.NetworkOK = nil
+		c.svc.SetConnected(nil)
 		return
 	}
 	c.svc.NetworkOK = n.Unmetered
+	c.svc.SetConnected(n.Connected)
 }
 
 // NotifyEnabled says whether the user wants system notifications.

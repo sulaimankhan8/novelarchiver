@@ -10,7 +10,7 @@ import (
 )
 
 func fixture(t *testing.T, parts ...string) string {
-	b, err := os.ReadFile(filepath.Join(append([]string{"..", "..", "test-fixtures"}, parts...)...))
+	b, err := os.ReadFile(filepath.Join(append([]string{"..", "..", "testdata"}, parts...)...))
 	if err != nil {
 		t.Skipf("fixture missing: %v", err)
 	}

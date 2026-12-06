@@ -81,7 +81,12 @@
   }
   async function openBook(slug) { Ink.openBook('novel', slug || 'book-000'); await until(() => Ink.topPage().name === 'book' && $('.page:not([hidden]) .rows > div')); await sleep(150); }
   async function openAt(n, slug) { await Ink.read(slug || 'book-000', n); await until(() => rd() && rd().at() === n); await sleep(350); }
-  const rowList = () => $('.page:not([hidden]) .bk-list .scroll');
+  // What scrolls a book's chapters: the whole page on a phone, the list by
+  // itself on a wide screen. rowsTop is where the chapters start in it.
+  const rowList = () => { const p = $('.page.bk:not([hidden])'), l = $('.bk-list .scroll', p); return getComputedStyle(l).overflowY === 'visible' ? p : l; };
+  const rowsTop = (s) => { const b = $('.rows', s); return b.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop; };
+  // A row is in view: below the search bar a phone keeps at the top, and on the screen.
+  const inView = (r, s) => { const bar = s.classList.contains('bk') ? $('.bk-find', s).getBoundingClientRect().bottom : s.getBoundingClientRect().top; const t = r.getBoundingClientRect(); return t.top >= bar - 2 && t.bottom <= s.getBoundingClientRect().bottom + 2; };
 
   const T = {
     // P1: Library -> Novel -> Reader, then Back three times.
@@ -98,19 +103,20 @@
       await until(() => Ink.topPage().name === 'book' && $('.page:not([hidden]) .rows > div'));
       await sleep(200);
       const page = Ink.topPage().el, list = rowList();
-      ok('it opens at your place', !!$('.rows > div.here', page) && list.scrollTop === 101 * 64, list.scrollTop);
-      ok('"You’re here" hides when you are', $('.bk-here', page).hidden);
-      scrollTo(list, 300 * 64 + 13);
-      await until(() => !$('.bk-here', page).hidden);
-      const by = list.scrollTop;
-      ok('"You’re here" shows once you scroll away', !$('.bk-here', page).hidden);
+      ok('it opens at the top, where the book’s actions are', list.scrollTop === 0, list.scrollTop);
+      press('[data-do="here"]', page);
+      await until(() => $('.rows > div.here', page) && inView($('.rows > div.here', page), list));
+      ok('"You’re here" in the search bar goes to your place', !!$('.rows > div.here', page) && inView($('.rows > div.here', page), list));
+      scrollTo(list, rowsTop(list) + 300 * 64 + 13);
+      await sleep(100);
+      const by = list.scrollTop, onScreen = () => { const r = $$('.rows > div', page).find((x) => x.number === 301); return r ? Math.round(r.getBoundingClientRect().top) : null; }, rowAt = onScreen();
       const row = $$('.rows > div', page).find((r) => r.number === 303);
       press('.row', row);
       await until(() => rd() && rd().at() === 303);
       await sleep(300);
       ok('a chapter opens over it', layers() === 'reader', layers());
       ok('1st Back: the novel', Ink.back() === 'handled' && layers() === '' && Ink.topPage().el === page && !page.hidden, layers());
-      ok('its list is where it was', rowList().scrollTop === by, [rowList().scrollTop, by]);
+      ok('its list is where it was on the screen', onScreen() === rowAt, [onScreen(), rowAt, rowList().scrollTop, by]);
       ok('the same list, not a new one', rowList() === list);
       ok('2nd Back: the Library', Ink.back() === 'handled' && Ink.topPage().name === 'library' && !lib.hidden);
       ok('the Library is where it was', ls.scrollTop === ly, [ls.scrollTop, ly]);
@@ -428,11 +434,11 @@
     async list() {
       await home();
       await openBook();
-      const s = rowList(), box = $('.rows', s);
+      const s = rowList(), box = $('.rows', s), off = rowsTop(s);
       let gaps = 0, wrong = 0, most = 0, frames = 0;
       const look = () => {
         frames++;
-        const top = s.scrollTop, bottom = top + s.clientHeight, rows = $$('.rows > div', s).map((r) => [parseFloat(r.style.transform.slice(11)), r]).sort((a, b) => a[0] - b[0]);
+        const top = Math.max(0, s.scrollTop - off), bottom = s.scrollTop - off + s.clientHeight, rows = $$('.rows > div', s).map((r) => [parseFloat(r.style.transform.slice(11)), r]).sort((a, b) => a[0] - b[0]);
         most = Math.max(most, rows.length);
         if (rows[0][0] > top || rows[rows.length - 1][0] + 64 < Math.min(bottom, 2000 * 64)) gaps++;
         rows.forEach(([y, r], i) => { if (r.number !== y / 64 + 1 || !r.textContent.includes(String(r.number)) || (i && y !== rows[i - 1][0] + 64)) wrong++; });
@@ -440,8 +446,8 @@
       const inOrder = () => Array.from(box.children).every((r, i, l) => !i || r.number > l[i - 1].number);
       // A fast fling: 8,000 px a second, with the list drawn only when it's
       // told to, then long jumps.
-      for (let y = 0; y < 60000; y += 133) { scrollTo(s, y); if (y % 1330 === 0) look(); }
-      for (const n of [1999, 0, 1000, 1500, 3, 777]) { scrollTo(s, n * 64); look(); }
+      for (let y = 0; y < 60000; y += 133) { scrollTo(s, off + y); if (y % 1330 === 0) look(); }
+      for (const n of [1999, 0, 1000, 1500, 3, 777]) { scrollTo(s, off + n * 64); look(); }
       ok('no gaps while scrolling', gaps === 0, gaps);
       ok('every row is the right chapter', wrong === 0, wrong);
       const kept = $$('.rows > div .row', s)[3];
@@ -449,23 +455,30 @@
       ok('once it stops, the rows are in order in the page', !!(await until(inOrder, 3000)));
       ok('and the keyboard stays on its row', document.activeElement === kept);
       ok('only some rows exist at once', most < 160, most);
-      ok('it can reach the end', s.scrollHeight === 2000 * 64, s.scrollHeight);
+      ok('it can reach the end', box.offsetHeight === 2000 * 64 && s.scrollHeight >= off + 2000 * 64, [box.offsetHeight, s.scrollHeight]);
       const chips = $$('.bk .chip').filter((c) => c.offsetParent);
       press(chips.find((c) => /^Failed 2/.test(c.textContent)));
-      ok('the Failed filter shows 2', s.scrollHeight <= s.clientHeight && $$('.rows > div', s).length === 2, $$('.rows > div', s).length);
+      ok('the Failed filter shows 2', box.offsetHeight === 2 * 64 && $$('.rows > div', s).length === 2, $$('.rows > div', s).length);
       press($$('.bk .chip').find((c) => c.offsetParent && /^All/.test(c.textContent)));
-      ok('All returns to your place', !!$('.rows .here', s));
+      // Search: the search icon goes to the box; a number finds the chapters starting with it.
       press('[data-do="goto"]', Ink.topPage().el);
-      const f = $('.sheetbox:not(.out) .sheet input');
+      await sleep(400);
+      const f = $('[data-at="q"]', Ink.topPage().el);
+      ok('the search icon goes to the search box', document.activeElement === f && inView($('.rows > div', s), s));
       f.value = '1500';
       f.dispatchEvent(new Event('input', { bubbles: true }));
-      ok('Go to chapter names it', /Chapter 1500/.test($('.sheetbox:not(.out) .sheet header').textContent), $('.sheetbox:not(.out) .sheet header').textContent);
-      press('.sheetbox:not(.out) .sheet [data-do="go"]');
       await sleep(300);
-      ok('and goes there', $$('.rows > div', s).some((r) => r.number === 1500 && Math.abs(r.getBoundingClientRect().top - s.getBoundingClientRect().top - 64) < 2));
-      press('.bk-here', Ink.topPage().el);
-      await sleep(50);
-      ok('"You’re here" goes back', !!$('.rows .here', s) && $('.bk-here', Ink.topPage().el).hidden);
+      ok('searching 1500 finds it first', $$('.rows > div', s).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0].number === 1500 && box.offsetHeight === 64, box.offsetHeight);
+      f.value = 'zzz no such chapter';
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(300);
+      ok('no match says so', !$('[data-at="none"]', Ink.topPage().el).hidden && box.offsetHeight === 0);
+      f.value = '';
+      f.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(300);
+      press('[data-do="here"]', Ink.topPage().el);
+      await sleep(400);
+      ok('"You’re here" goes back', !!$('.rows .here', s) && inView($('.rows .here', s), s));
       await home();
     },
 
@@ -1443,7 +1456,7 @@
       Ink.back();
       await openBook();
       check('book', $('#shell'));
-      for (const b of ['menu', 'about', 'goto']) { press(`[data-do="${b}"]`, Ink.topPage().el); await sleep(300); check(b, $$('.sheetbox').pop()); Ink.back(); await sleep(230); }
+      for (const b of ['menu', 'about']) { press(`[data-do="${b}"]`, Ink.topPage().el); await sleep(300); check(b, $$('.sheetbox').pop()); Ink.back(); await sleep(230); }
       press('[data-do="menu"]', Ink.topPage().el);
       press(byText('Download chapters', $('.sheetbox:not(.out) .sheet')));
       await sleep(300);
@@ -1720,12 +1733,12 @@
       ok('Show files opens its folder', /^(ShowNovelFolder|Manga\.OpenFolder)$/.test((window.__did[0] || [])[0]), window.__did);
       // A dialog, and the focus.
       await openBook();
-      const gt = $$('[data-do="goto"]', Ink.topPage().el).find((b) => b.offsetParent);
+      const gt = $$('[data-do="about"]', Ink.topPage().el).find((b) => b.offsetParent);
       gt.focus();
       press(gt);
       await sleep(300);
       const d = at(box());
-      ok('Go to chapter is a dialog in the middle', !$('.sheetbox.menu:not(.out)') && Math.abs((d.left + d.right) / 2 - innerWidth / 2) < 2 && d.top > 20 && d.bottom < innerHeight - 20, d);
+      ok('About this book is a dialog in the middle', !$('.sheetbox.menu:not(.out)') && Math.abs((d.left + d.right) / 2 - innerWidth / 2) < 2 && d.top > 20 && d.bottom < innerHeight - 20, d);
       ok('what’s behind it can’t be used', $('#shell').inert === true);
       key('Escape');
       await sleep(300);
@@ -2266,7 +2279,7 @@
         Ink.openBook(kind, slug);
         await until(() => Ink.topPage().as && Ink.topPage().as.slug === slug && $('.page:not([hidden]) .rows > div'));
         await check(slug, $('#shell'));
-        for (const b of ['menu', 'about', 'goto']) {
+        for (const b of ['menu', 'about']) {
           const n = $$(`[data-do="${b}"]`, page()).find(shown);
           if (!n) continue;
           press(n);

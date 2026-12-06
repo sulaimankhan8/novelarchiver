@@ -124,14 +124,14 @@ public class MainActivity extends AppCompatActivity {
         }
         root = new FrameLayout(this);
         webView = new WebView(this);
-        webView.setBackgroundColor(0xFF121417);
+        webView.setBackgroundColor(0xFF0B0E14);
         root.addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Site browser overlay: hidden until a site needs the user (human check).
         siteBrowserPanel = new FrameLayout(this);
         siteBrowserPanel.setVisibility(View.GONE);
-        siteBrowserPanel.setBackgroundColor(0xFF121417);
+        siteBrowserPanel.setBackgroundColor(0xFF0B0E14);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         LinearLayout bar = new LinearLayout(this);
@@ -421,6 +421,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // The screen in front gets the live updates (downloads, chapters).
+        if (bridge != null) CoreHost.attachActivity(bridge, siteBrowser);
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (keepShared(intent)) {
@@ -501,7 +508,7 @@ public class MainActivity extends AppCompatActivity {
         DownloadService.stop(this);
         if (ChapterPlayer.listener == playerListener) ChapterPlayer.listener = null;
         // Stops the core unless a chapter is still playing.
-        CoreHost.detachActivity();
+        CoreHost.detachActivity(bridge);
         if (bridge != null) bridge.close();
         if (webView != null) webView.destroy();
         super.onDestroy();

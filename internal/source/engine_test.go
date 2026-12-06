@@ -13,7 +13,7 @@ import (
 	"novelarchiver/internal/sites"
 )
 
-// fixtureFetcher serves saved pages from test-fixtures/pages by URL pattern.
+// fixtureFetcher serves saved pages from testdata/pages by URL pattern.
 type fixtureFetcher struct {
 	t      *testing.T
 	routes []route
@@ -29,7 +29,7 @@ func (f *fixtureFetcher) Get(_ context.Context, u, _ string) (*fetch.Page, error
 	f.hits = append(f.hits, u)
 	for _, r := range f.routes {
 		if r.re.MatchString(u) {
-			body, err := os.ReadFile(filepath.Join("..", "..", "test-fixtures", "pages", r.file))
+			body, err := os.ReadFile(filepath.Join("..", "..", "testdata", "pages", r.file))
 			if err != nil {
 				f.t.Skipf("fixture %s missing: %v", r.file, err)
 			}

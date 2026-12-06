@@ -9,15 +9,15 @@
 # program's source but none of the development repo's private files. Push that
 # branch first.
 #
-#   .\build_voice.ps1 -Release voice-1   # build and pin
+#   .\scripts\build_voice.ps1 -Release voice-1   # build and pin
 #   git commit internal\voicepack\voicehost-win-x64.json
-#   .\publish_voice.ps1                  # upload (needs gh, logged in)
+#   .\scripts\publish_voice.ps1                  # upload (needs gh, logged in)
 param(
     [string]$Manifest = "internal\voicepack\voicehost-win-x64.json",
     [string]$Target = ""
 )
 $ErrorActionPreference = "Continue"
-Set-Location $PSScriptRoot
+Set-Location (Split-Path $PSScriptRoot) # the project folder
 $m = Get-Content $Manifest -Raw | ConvertFrom-Json
 $tag = $m.version
 $repo = ($m.files[0].url -split "/")[3..4] -join "/"

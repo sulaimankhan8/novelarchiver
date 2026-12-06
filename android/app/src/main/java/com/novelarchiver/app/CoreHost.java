@@ -94,6 +94,14 @@ final class CoreHost {
                 public boolean unmetered() {
                     return cm == null || !cm.isActiveNetworkMetered();
                 }
+
+                // Downloads wait (and say so) while there's no connection.
+                @Override
+                public boolean connected() {
+                    if (cm == null) return true;
+                    android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+                    return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                }
             });
         } catch (Exception e) {
             Log.e(TAG, "core start failed", e);
@@ -117,8 +125,13 @@ final class CoreHost {
         if (core != null) core.start();
     }
 
-    /** The activity is going away: stop the core unless listening continues. */
-    static synchronized void detachActivity() {
+    /**
+     * An activity is going away: stop the core unless listening continues.
+     * Only if it's the one attached: another one may have taken its place,
+     * and its live updates must keep coming.
+     */
+    static synchronized void detachActivity(Events e) {
+        if (events != e) return;
         events = null;
         browser = null;
         activityAttached = false;

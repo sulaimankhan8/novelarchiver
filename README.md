@@ -29,42 +29,66 @@ Some sites only serve real browsers, or show Cloudflare's "Verify you are human"
 
 InkShelfs is meant for keeping a **personal offline copy** of stories you read. Don't redistribute downloaded chapters. Respect authors and the sites' terms, and support the original publishers and translators where you can.
 
-## How it works
+## Project layout
 
 ```
+main.go, app.go,     the desktop app's entry point and the methods its UI calls
+manga_app.go         (Wails needs these in the project's top folder)
+wails.json, go.mod   desktop build settings and Go module
+
 frontend/            shared UI (desktop WebView2 and Android WebView)
-internal/sites/      sites.json: one parser profile per site (edit to fix a site, no rebuild needed)
-internal/source/     discovery, chapter lists, chapter extraction
-internal/fetch/      polite HTTP client
-internal/browser/    real-browser fetching (WebView2 on Windows, Android WebView)
-internal/clean/      allow-list sanitizer that keeps formatting
-internal/library/    on-disk library (book.json + one HTML fragment per chapter)
-internal/archiver/   download jobs: resume, update, crawl
-internal/reader/     offline reader pages
-internal/export/     EPUB writer
-internal/service/    app layer shared by desktop and Android
+  ui.html, ui/         the current screens, one file per screen
+  index.html, app.js   the previous screens (still selectable, see main.go)
+internal/            the engine, one package per job:
+  sites/               sites.json: one parser profile per site (edit to fix a site, no rebuild needed)
+  source/              discovery, chapter lists, chapter extraction
+  fetch/               polite HTTP client
+  browser/             real-browser fetching (WebView2 on Windows, Android WebView)
+  clean/               allow-list sanitizer that keeps formatting
+  library/             on-disk library (book.json + one HTML fragment per chapter)
+  archiver/            novel downloads: resume, update, crawl
+  jobs/                the download queue
+  manga/               manga sites, downloads and library
+  reader/              offline reader pages
+  export/              EPUB writer
+  translate/, lang/    chapter translation and language detection
+  listen/, narrate/,   listen mode: text preparation, voices, audio
+  tts/, audio/, voicepack/
+  service/             app layer shared by desktop and Android
 mobile/              gomobile bindings for the Android app
 android/             Android shell (Java)
-cmd/na/              command-line tool: inspect / get / dump / list
+cmd/                 command-line tools
+  na/                  novels: inspect / get / dump / list
+  ma/                  manga: live site checks
+  androidsim/          the Android UI in a browser, on the real phone core
+  voicehost/           the voice program for listen mode
+build/               Wails build resources (icons, manifests); build/bin is its output
+scripts/             build, check and publish scripts (PowerShell)
+site/                the download page (GitHub Pages)
+dist/                built apps (git-ignored): latest/, stable/, testing/, archive/
 ```
 
 The desktop app is Go + [Wails v2](https://wails.io). The Android app runs the same Go code through gomobile, so both platforms behave identically.
 
 ## Building
 
+Every script works from any folder and puts what it builds in `dist\latest\`.
+
 **Desktop (Windows):** needs Go 1.22+, the Wails CLI and GCC (MSYS2).
 
 ```powershell
-wails build -clean        # -> build\bin\InkShelfs.exe  (or: powershell -File build.ps1)
+.\scripts\build.ps1       # -> dist\latest\InkShelfs.exe  (or: wails build -clean -> build\bin\InkShelfs.exe)
 ```
 
 **Android:** needs the Android SDK, the NDK (`sdkmanager ndk/29.0.14206865`) and Go.
 
 ```powershell
-.\build_apk.ps1                      # debug build for phones + emulators
-.\build_apk.ps1 -Release             # signed, shrunk build (needs your key, see below)
-.\build_apk.ps1 -Release -DebugSign  # same, signed with the debug key, for testing
+.\scripts\build_apk.ps1                      # debug build for phones + emulators
+.\scripts\build_apk.ps1 -Release             # signed, shrunk build (needs your key, see below)
+.\scripts\build_apk.ps1 -Release -DebugSign  # same, signed with the debug key, for testing
 ```
+
+**Listen mode's voice program:** `.\scripts\build_voice.ps1`, then `.\scripts\publish_voice.ps1` to upload it.
 
 To sign releases, create your own key once. Keep the key and its passwords safe: Android only installs updates signed with the same key.
 
@@ -82,7 +106,7 @@ go run ./cmd/na get <url> -from 1 -to 50
 go run ./cmd/na list
 ```
 
-**Tests:** `go test ./...`. Parser tests use saved copies of site pages in `test-fixtures/pages/`. Those copies aren't distributed with the source; tests that need them are skipped when they're absent. To create them, use `go run ./cmd/na dump <url> > test-fixtures/pages/<name>.html`.
+**Tests:** `go test ./...`. Parser tests use saved copies of site pages in `testdata/pages/`. Those copies aren't distributed with the source; tests that need them are skipped when they're absent. To create them, use `go run ./cmd/na dump <url> > testdata/pages/<name>.html`.
 
 ## Where your library lives
 

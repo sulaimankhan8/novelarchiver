@@ -158,6 +158,14 @@ func main() {
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(w, r, filepath.Join("cmd", "androidsim", "uitest.js"))
 	})
+	// Screenshots and layout-shift checks of the screens (check.mjs).
+	for _, page := range []string{"shot", "shifts"} {
+		file := filepath.Join("cmd", "androidsim", page+".html")
+		mux.HandleFunc("/__"+page+".html", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeFile(w, r, file)
+		})
+	}
 	mux.HandleFunc("/__events", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")

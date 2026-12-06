@@ -3,7 +3,7 @@
 # build; build.ps1 and build_apk.ps1 turn that off and run this on what they
 # make. Looks inside .apk files too.
 #
-#   .\check_no_paths.ps1 InkShelfs.exe InkShelfs-release.apk
+#   .\scripts\check_no_paths.ps1 dist\latest\InkShelfs.exe dist\latest\InkShelfs-release.apk
 param([Parameter(Mandatory = $true, ValueFromRemainingArguments = $true)][string[]]$Files)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 

@@ -30,7 +30,7 @@
   function novel(n) {
     return {
       kind: 'novel', slug: n.slug, title: nice(n.title), author: n.author || '', site: n.site || '', url: n.url, cover: n.cover || '',
-      status: n.status || '', total: n.totalChapters, saved: n.cleanCount, failed: n.failedCount, paid: n.lockedCount, gone: n.goneCount,
+      status: n.status || '', about: n.description || '', total: n.totalChapters, saved: n.cleanCount, failed: n.failedCount, paid: n.lockedCount, gone: n.goneCount,
       fresh: n.newCount, freshFrom: n.newFirst, freshTo: n.newLast, freshSaved: n.newSaved,
       freshGet: n.newGet || 0, freshPaid: n.newPaid || 0, // how many can be downloaded now, and how many are paid
       place: n.lastRead, read: n.readCount, finished: n.finished, next: n.nextUnread, back: n.back ? n.back.chapter : 0,
@@ -41,7 +41,7 @@
   function comic(n) {
     return {
       kind: 'manga', slug: n.slug, title: nice(n.title), author: '', site: n.siteName || '', url: n.url, cover: n.cover || '',
-      status: n.status || '', total: n.total, saved: n.downloaded, failed: n.failed, paid: 0, gone: 0,
+      status: n.status || '', about: n.description || '', total: n.total, saved: n.downloaded, failed: n.failed, paid: 0, gone: 0,
       fresh: n.newChapters, freshFrom: n.newFirst, freshTo: n.newLast, freshSaved: n.newSaved, freshGet: n.newGet || 0, freshPaid: 0,
       place: n.readNumber, key: n.readKey, firstKey: n.firstKey, nextKey: n.nextKey, read: n.readCount, finished: n.finished, back: n.backNumber || 0,
       at: when(n.readAt), added: when(n.addedAt), checked: 0, keepUp: n.keepUp, waiting: n.waiting, bytes: n.bytes || 0, type: n.type || '',
@@ -145,7 +145,9 @@
 
   // ---- jobs
   const jobsOf = (b) => data.jobs.filter((j) => j.slug === b.slug && (j.media === 'manga') === (b.kind === 'manga'));
-  const WHY = { wifi: 'Waiting for Wi-Fi', offline: 'Waiting for internet' };
+  // Why a download waits, or (stalled) gets nothing back while it runs.
+  const WHY = { wifi: 'Waiting for Wi-Fi', offline: 'Waiting for internet', window: 'Waiting for InkShelfs to open',
+    unreachable: 'No response · trying again soon', stalled: 'No response · still trying' };
   // One status for each book, the most pressing first.
   function statusOf(b) {
     const js = jobsOf(b), find = (f) => js.find(f);
@@ -153,6 +155,7 @@
     if (find((j) => j.state === 'problem')) return ['Problem', 't-bad'];
     if (b.failed) return [`${num(b.failed)} failed`, 't-bad'];
     const run = find((j) => j.state === 'running' && j.kind !== 'check');
+    if (run && run.why === 'stalled') return ['No response', 't-warn'];
     if (run) return [run.total && run.kind === 'download' ? `${num(run.done || 0)} of ${num(run.total)} saved` : 'Downloading', 't-ok'];
     if (find((j) => j.state === 'running')) return ['Checking…', ''];
     if (find((j) => j.state === 'paused')) return ['Paused', ''];
@@ -280,7 +283,7 @@
     data.log.set(id, l);
     while (data.log.size > 20) data.log.delete(data.log.keys().next().value);
   }
-  const how = (n, state, error) => (state === 'ok' ? `Ch. ${num(n)} saved` : state === 'failed' ? `Ch. ${num(n)} failed${error ? ': ' + error : ''}` : state === 'locked' ? `Ch. ${num(n)} is paid on the site` : '');
+  const how = (n, state, error) => (state === 'ok' ? `Ch. ${num(n)} saved` : state === 'failed' ? `Ch. ${num(n)} failed${error ? ': ' + Ink.plain(error).short : ''}` : state === 'locked' ? `Ch. ${num(n)} is paid on the site` : '');
 
   // ---- what the app says as it happens
   on('start', async () => {

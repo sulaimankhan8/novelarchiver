@@ -16,7 +16,7 @@ import (
 	"novelarchiver/internal/jobs"
 )
 
-// The manga part of the logic tests in design/flows.md, against a small
+// The manga part of the logic tests in docs/design/flows.md, against a small
 // real web server that records every chapter it's asked for.
 
 const png = "\x89PNG\r\n\x1a\n"

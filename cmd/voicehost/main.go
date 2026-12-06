@@ -2,7 +2,7 @@
 
 // Command voicehost is inkshelfs-voice.exe: the Phonon voice engine in its
 // own process. InkShelfs starts it with pipes on stdin/stdout and speaks the
-// protocol in internal/tts. Build it with build_voice.ps1, which compiles
+// protocol in internal/tts. Build it with scripts/build_voice.ps1, which compiles
 // Phonon's runtime (xn-ptts, Rust) into ptts_ffi.dll first.
 //
 //	inkshelfs-voice.exe -model DIR [-threads 2]

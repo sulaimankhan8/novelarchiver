@@ -498,6 +498,7 @@ type LibraryItem struct {
 	Back        *Place    `json:"back,omitempty"`
 	BackNumber  int       `json:"backNumber,omitempty"`
 	Status      string    `json:"status"`
+	Description string    `json:"description,omitempty"` // shown on the series page at once
 	AddedAt     time.Time `json:"addedAt"`
 	ReadAt      time.Time `json:"readAt,omitzero"`
 }
@@ -513,7 +514,7 @@ func (s *Service) Library() ([]LibraryItem, error) {
 		ok, failed, _, bytes := b.Counts()
 		it := LibraryItem{Slug: b.Slug, Title: b.Title, Type: b.Type, SiteName: b.SiteName, URL: b.URL,
 			Total: len(b.Chapters) - countRemoved(b), Downloaded: ok, Failed: failed, Bytes: bytes,
-			ReadKey: b.ReadKey, NewChapters: b.NewCount(), Status: b.Status, Waiting: b.WantedCount(), KeepUp: b.KeepUp, Back: b.Back, AddedAt: b.AddedAt, ReadAt: b.ReadAt}
+			ReadKey: b.ReadKey, NewChapters: b.NewCount(), Status: b.Status, Description: b.Description, Waiting: b.WantedCount(), KeepUp: b.KeepUp, Back: b.Back, AddedAt: b.AddedAt, ReadAt: b.ReadAt}
 		it.Cover = s.coverPath(b)
 		for _, c := range b.Chapters {
 			if c.State == StateOK {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -98,6 +99,14 @@ func (b *Driven) polite(ctx context.Context) error {
 
 // Get implements fetch.Fetcher.
 func (b *Driven) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, error) {
+	p, err := b.get(ctx, rawURL, referer)
+	if err == nil {
+		fetch.Alive(ctx)
+	}
+	return p, err
+}
+
+func (b *Driven) get(ctx context.Context, rawURL, referer string) (*fetch.Page, error) {
 	if err := b.polite(ctx); err != nil {
 		return nil, err
 	}
@@ -162,7 +171,9 @@ func (b *Driven) inPageFetch(ctx context.Context, rawURL string) (*fetch.Page, e
 			}
 		}
 		raw, err := b.d.Fetch(rawURL)
-		if err != nil {
+		if err = windowErr(err); err == fetch.ErrNoWindow {
+			return nil, err // no point trying again until the screen is back
+		} else if err != nil {
 			lastErr = err
 			continue
 		}
@@ -200,7 +211,7 @@ func (b *Driven) Verify(ctx context.Context, url string) error {
 func (b *Driven) navigate(ctx context.Context, rawURL string, wantHTML, verify bool) (*fetch.Page, error) {
 	raw, err := b.d.Load(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, windowErr(err)
 	}
 	info := decode(raw)
 	start := time.Now()
@@ -263,4 +274,17 @@ func (b *Driven) navigate(ctx context.Context, rawURL string, wantHTML, verify b
 		}
 		info = decode(b.d.Current())
 	}
+}
+
+// NoWindow is what the phone's site window answers when the app's screen is
+// closed (CoreHost.java says the same).
+const NoWindow = "Open InkShelfs to continue."
+
+// windowErr turns the window's "the app's screen is closed" answer into
+// fetch.ErrNoWindow, so downloads wait for it instead of failing chapters.
+func windowErr(err error) error {
+	if err != nil && strings.Contains(err.Error(), NoWindow) {
+		return fetch.ErrNoWindow
+	}
+	return err
 }

@@ -20,7 +20,7 @@ import (
 	"novelarchiver/internal/source"
 )
 
-// The logic tests in design/flows.md that need the whole service: its job
+// The logic tests in docs/design/flows.md that need the whole service: its job
 // list, restarts and the rest. They use two made-up sites that record every
 // page they're asked for.
 

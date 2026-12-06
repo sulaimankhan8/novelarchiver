@@ -137,7 +137,8 @@ func (a *Archiver) Stops(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.As(err, &check), errors.Is(err, fetch.ErrBlocked), errors.Is(err, fetch.ErrNeedsBrowser):
+	case errors.As(err, &check), errors.Is(err, fetch.ErrBlocked), errors.Is(err, fetch.ErrNeedsBrowser),
+		errors.Is(err, fetch.ErrNoWindow):
 		return err
 	case fetch.IsDiskFull(err):
 		return fetch.ErrDiskFull

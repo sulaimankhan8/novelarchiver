@@ -93,8 +93,6 @@ html:not(.wide) .only-wide, html:not(.wide) .lib-tools, html:not(.wide) .cm-side
 .wide .bk-side > .tint { grid-area: 1 / 1 / -1 / 2; display: flex; flex-direction: column; gap: 16px; min-height: 0; padding: 20px 28px 32px 36px; overflow-y: auto; }
 .wide .bk-side > .line, .wide .bk-side > .backline { grid-column: 2; padding: 0 14px 0 24px; border-top: 0; border-bottom: 1px solid var(--line); }
 .wide .bk-side > .bk-line { grid-row: 1; min-height: 60px; }
-.wide .bk-side > .line.warn { grid-row: 2; }
-.wide .bk-side > [data-at="note"] { grid-row: 3; }
 .wide .bk-side > .backline { grid-row: 4; padding: 0 14px; }
 .wide .bk-side > .backline .text { flex: none; margin-right: auto; }
 .wide .bk-bar { padding: 0; margin-left: -10px; }
@@ -113,13 +111,17 @@ html:not(.wide) .only-wide, html:not(.wide) .lib-tools, html:not(.wide) .cm-side
 .wide .bk-do .ib.fill.only-wide { flex: 0 0 52px; }
 .wide .bk-do .ib.fill[hidden] + .only-wide { margin-left: auto; }
 .wide .bk-main { grid-area: 5 / 2; min-height: 0; min-width: 0; }
-.wide .bk-find { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 14px 10px 24px; border-bottom: 1px solid var(--line); }
-.wide .bk-find > .hs { flex: 1; min-width: 0; padding: 0; border: 0; }
+.wide .bk-list { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.wide .bk-list > .scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.wide .bk-desc { padding: 0; }
+.wide .bk-desc > .text { display: none; } /* About this book is with the title */
+.wide .bk-q { flex: 0 1 260px; }
+.wide .bk-find { position: relative; flex: none; flex-wrap: wrap; display: flex; align-items: center; gap: 8px; padding: 10px 14px 10px 24px; border-top: 0; border-bottom: 1px solid var(--line); }
+.wide .bk-find > .hs { order: 3; flex: 1 0 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.wide .bk-find > .text { order: 2; }
+.wide .bk-none { position: absolute; top: 100%; left: 24px; }
 /* A mouse can't swipe a row along, so it takes another line instead. */
 .wide .hs { flex-wrap: wrap; overflow: visible; }
-html:not(.wide) .bk-find > .hs { padding: 8px 20px; border-top: 1px solid var(--line); }
-html:not(.wide) .bk-find { flex: none; }
-.wide .bk-here { display: none; }
 .wide .rows .row { gap: 16px; padding-left: 24px; }
 .wide .rows > div { padding-right: 16px; }
 .wide .rows .names { flex-direction: row; align-items: center; gap: 16px; }

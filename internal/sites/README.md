@@ -29,7 +29,7 @@ The user can paste **either the novel description page or any chapter page**, in
 | `toc.strategy` | `inline` (all on one page), `paginated`, `ajax`, `api` (JSON), `sequential` (`chapter-1..N`), `next-link` (follow "Next"), `generic`. |
 | `chapter.remove` | Elements removed before sanitising. |
 | `removeHiddenByPageCss` | Drop elements that the page's own CSS hides (Royal Road decoys). |
-| `language` | What the site's novels are written in: `en` (default), `zh`, `ja`, `ko`. Novels in other languages are saved as written and translated to English (Google Translate) as they download; see `design/foreign-novels-plan.md`. |
+| `language` | What the site's novels are written in: `en` (default), `zh`, `ja`, `ko`. Novels in other languages are saved as written and translated to English (Google Translate) as they download; see `docs/plans/foreign-novels-plan.md`. |
 | `toc.sortAttr` | Order the chapter list by this number on each item or an ancestor (69shuba's HTML lists newest first, with `data-num`). |
 | `toc.strategy: kakuyomu` | Kakuyomu's chapter list, read from the work page's `__NEXT_DATA__` script. |
 | `novel.altNames` | Selector for the page's "Alternative names". Searching Chinese / Japanese sites uses the original title found here. |

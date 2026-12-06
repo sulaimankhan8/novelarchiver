@@ -19,7 +19,7 @@ import (
 	"novelarchiver/internal/source"
 )
 
-// These are the logic tests from design/flows.md (T1–T9) that are about one
+// These are the logic tests from docs/design/flows.md (T1–T9) that are about one
 // book. They run against a made-up site that records every page it's asked
 // for.
 

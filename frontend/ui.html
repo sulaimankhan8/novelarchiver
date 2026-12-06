@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>InkShelfs</title>
   <script>
-    // Show the saved theme before anything else appears.
+    // Show the saved theme and style before anything else appears.
     (function () {
-      var t = 'system';
-      try { t = localStorage.getItem('na-theme') || t; } catch (e) {}
+      var t = 'system', s = 'midnight';
+      try { t = localStorage.getItem('na-theme') || t; s = localStorage.getItem('ink-style') || s; } catch (e) {}
       if (t === 'system') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
       document.documentElement.dataset.theme = t;
+      document.documentElement.dataset.style = s === 'paper' ? 'paper' : 'midnight';
     })();
   </script>
   <link rel="stylesheet" href="ui/ui.css">

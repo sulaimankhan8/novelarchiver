@@ -226,6 +226,14 @@ func (b *Window) polite(ctx context.Context) error {
 // origin (or the referer's, for cross-origin API calls) it uses the page's
 // own fetch() with its cookies; otherwise it navigates the window there.
 func (b *Window) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, error) {
+	p, err := b.get(ctx, rawURL, referer)
+	if err == nil {
+		fetch.Alive(ctx)
+	}
+	return p, err
+}
+
+func (b *Window) get(ctx context.Context, rawURL, referer string) (*fetch.Page, error) {
 	v, err := b.ensure()
 	if err != nil {
 		return nil, err

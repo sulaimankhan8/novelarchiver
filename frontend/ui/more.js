@@ -4,14 +4,23 @@
   'use strict';
   const { $, $$, el, esc, set, attr, icon, taps, data, say, oops, api, manga, store, num, many, ago, clamp } = Ink;
 
+  // New rows rise into place, a little apart (only these move: the ones
+  // already there stay still).
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  function enter(n, i) {
+    if (calm.matches) return;
+    n.classList.add('rise');
+    n.style.animationDelay = Math.min(i, 8) * 30 + 'ms';
+    n.addEventListener('animationend', () => { n.classList.remove('rise'); n.style.animationDelay = ''; }, { once: true });
+  }
   // Puts a list of things on the page, keeping what's already there.
   function list(box, items, keyOf, make, fill) {
     const old = new Map(Array.from(box.children).map((n) => [n.dataset.key, n]));
-    let before = box.firstElementChild;
+    let before = box.firstElementChild, fresh = 0;
     items.forEach((it) => {
       const k = keyOf(it);
       let n = old.get(k);
-      if (n) old.delete(k); else { n = make(it); n.dataset.key = k; }
+      if (n) old.delete(k); else { n = make(it); n.dataset.key = k; enter(n, fresh++); }
       fill(n, it);
       if (n === before) before = before.nextElementSibling; else box.insertBefore(n, before);
     });
@@ -124,9 +133,10 @@
       return join(`${many(d.saved || 0, d.found ? 'new chapter' : 'chapter')} saved`, d.failed && `${num(d.failed)} failed`, d.nextLocked && 'The next one is paid');
     }
     if (j.state === 'needs') return join(kind || 'Download', `${site || 'The site'} asks you to verify`);
-    if (j.state === 'problem') return j.error || 'It stopped';
+    if (j.state === 'problem') return j.error ? Ink.plain(j.error).title : 'It stopped';
     if (j.state === 'paused') return join(PAUSED[j.why] || 'Paused by you', kind, count);
     if (j.state === 'waiting') return join(Ink.WHY[j.why], kind, count, site);
+    if (j.why === 'stalled') return join(Ink.WHY.stalled, kind, count, site);
     return join(kind, count || j.message || 'Starting…', site, j.failed && `${num(j.failed)} failed`);
   }
   function actsOf(j, i, n) { // [what, label, tone]

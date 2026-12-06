@@ -3,7 +3,7 @@
 // sherpa-onnx 2.x phonemizes Kokoro text through its lexicon only and
 // silently skips every word it doesn't have: in the local library that was
 // about 1 spoken word in 20, including "wanted", "monsters" and most names
-// (see reports/listen-spikes.md). So InkShelfs never sends Kokoro text. It
+// (see docs/research/listen-spikes.md). So InkShelfs never sends Kokoro text. It
 // builds the phonemes itself and passes them as PhonemeCodepoints, and every
 // word gets a pronunciation from, in order:
 //

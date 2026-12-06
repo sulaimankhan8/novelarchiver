@@ -1,11 +1,13 @@
-# Builds the Android app.
-#   .\build_apk.ps1                 debug APK (phones + emulators)          -> InkShelfs.apk
-#   .\build_apk.ps1 -Release        signed, shrunk APK for phones           -> InkShelfs-release.apk
-#   .\build_apk.ps1 -Release -DebugSign   same, signed with the debug key (test builds)
-#   .\build_apk.ps1 -ReleaseTest    the shrunk release, debug-signed, installing as a separate
+# Builds the Android app into dist\latest\. Works from any folder.
+#   .\scripts\build_apk.ps1                 debug APK (phones + emulators)          -> InkShelfs.apk
+#   .\scripts\build_apk.ps1 -Release        signed, shrunk APK for phones           -> InkShelfs-release.apk
+#   .\scripts\build_apk.ps1 -Release -DebugSign   same, signed with the debug key (test builds)
+#   .\scripts\build_apk.ps1 -ReleaseTest    the shrunk release, debug-signed, installing as a separate
 #                                   app (com.novelarchiver.app.rtest) beside the real one
 #   add -Inspectable to allow chrome://inspect on the WebViews (developer testing only)
 #   add -NoVoice to leave out listen mode's Phonon voice engine (no Rust needed)
+#   add -Strip to a debug build to share it (the user's own phone): debug details
+#                                   that name this computer's folders are left out, and checked
 # Release signing reads android\keystore.properties; see README "Android release".
 # Listen mode needs Rust (rustup target add aarch64-linux-android) to build
 # Phonon's runtime from xn-ptts; it runs inside the Go core on 64-bit ARM.
@@ -15,9 +17,13 @@ param(
     [switch]$DebugSign,
     [switch]$Inspectable,
     [switch]$NoVoice,
+    [switch]$Strip,
     [string]$XnPtts = "$env:LOCALAPPDATA\InkShelfs-build\xn-ptts",
     [string]$XnPttsCommit = "45432e010d37f3d8aede95022718d7b0c3da4aca"
 )
+# The project folder (scripts\ is one level down); paths below are relative to it.
+$root = Split-Path $PSScriptRoot
+Set-Location $root
 
 Write-Host "=======================================================" -ForegroundColor Cyan
 Write-Host "         InkShelfs - Android APK Build" -ForegroundColor Cyan
@@ -113,7 +119,7 @@ if ($Release) {
 } else {
     # Phones + x86_64 emulators.
     $targets = "android/arm64,android/amd64"
-    $ldflags = ""
+    $ldflags = if ($Strip) { "-s -w" } else { "" }
 }
 Write-Host "[BUILD] Go core for $targets (gomobile bind)..." -ForegroundColor Cyan
 New-Item -ItemType Directory -Force "android\app\libs" | Out-Null
@@ -121,10 +127,10 @@ New-Item -ItemType Directory -Force "android\app\libs" | Out-Null
 # project from. Bind from a temporary drive letter for the parent folder, so
 # that is "Z:\scrapoing" and not a folder with the user's name.
 $drive = [char[]]"ZYXWVUTSRQPONML" | ForEach-Object { "${_}:" } | Where-Object { -not (Test-Path "$_\") } | Select-Object -First 1
-$here = $PSScriptRoot
+$here = $root
 if ($drive) {
-    subst $drive (Split-Path $PSScriptRoot)
-    $mapped = "$drive\$(Split-Path $PSScriptRoot -Leaf)"
+    subst $drive (Split-Path $root)
+    $mapped = "$drive\$(Split-Path $root -Leaf)"
     if ($LASTEXITCODE -eq 0 -and (Test-Path "$mapped\go.mod")) { $here = $mapped }
 }
 try {
@@ -133,7 +139,7 @@ try {
     $bound = $LASTEXITCODE
 } finally {
     Pop-Location
-    if ($here -ne $PSScriptRoot) { subst $drive /D }
+    if ($here -ne $root) { subst $drive /D }
 }
 if ($bound -ne 0) {
     Write-Host "[ERROR] gomobile bind failed!" -ForegroundColor Red
@@ -153,21 +159,22 @@ if ($Release) {
     if ($Inspectable) { $extra += "-Pinspectable" }
     if ($ReleaseTest) { $extra += "-PreleaseTest" }
     $apk = "android\app\build\outputs\apk\release\app-release.apk"
-    $out = if ($ReleaseTest) { "InkShelfs-releasetest.apk" } else { "InkShelfs-release.apk" }
+    $out = if ($ReleaseTest) { "dist\latest\InkShelfs-releasetest.apk" } else { "dist\latest\InkShelfs-release.apk" }
 } else {
     $task = "assembleDebug"
     $extra = @()
     $apk = "android\app\build\outputs\apk\debug\app-debug.apk"
-    $out = "InkShelfs.apk"
+    $out = "dist\latest\InkShelfs.apk"
 }
 Write-Host "[BUILD] Android APK ($task)..." -ForegroundColor Cyan
 & $gradleBat -p android $task @extra
 
 if ($LASTEXITCODE -eq 0 -and (Test-Path $apk)) {
-    if ($Release) {
+    if ($Release -or $Strip) {
         & "$PSScriptRoot\check_no_paths.ps1" $apk
         if ($LASTEXITCODE -ne 0) { exit 1 }
     }
+    New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
     Copy-Item $apk $out -Force
     # Android 15+ needs 64-bit native libraries aligned to 16 KB pages.
     $readelf = Get-ChildItem "$env:ANDROID_NDK_HOME\toolchains\llvm\prebuilt" -Recurse -Filter llvm-readelf.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName

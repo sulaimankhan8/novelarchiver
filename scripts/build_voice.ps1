@@ -4,9 +4,9 @@
 # Needs: Go, MSYS2 MinGW gcc (as for the app), Rust with the GNU toolchain
 # (rustup default stable-x86_64-pc-windows-gnu), git.
 #
-#   .\build_voice.ps1                  # pinned xn-ptts commit, x86-64-v3 CPUs
-#   .\build_voice.ps1 -Cpu x86-64-v2   # older CPUs without AVX2
-#   .\build_voice.ps1 -Release voice-2 # also pin these files in the app's download
+#   .\scripts\build_voice.ps1                  # pinned xn-ptts commit, x86-64-v3 CPUs
+#   .\scripts\build_voice.ps1 -Cpu x86-64-v2   # older CPUs without AVX2
+#   .\scripts\build_voice.ps1 -Release voice-2 # also pin these files in the app's download
 #                                      # manifest for release tag voice-2; commit it,
 #                                      # then run publish_voice.ps1
 #
@@ -24,7 +24,7 @@ param(
 # would turn into terminating errors under "Stop"; exit codes are checked
 # explicitly instead.
 $ErrorActionPreference = "Continue"
-$root = $PSScriptRoot
+$root = Split-Path $PSScriptRoot # the project folder (scripts\ is one level down)
 $out = Join-Path $root "build\voice"
 $env:PATH = "$env:USERPROFILE\.cargo\bin;C:\msys64\mingw64\bin;$env:PATH"
 
@@ -72,7 +72,7 @@ go build -tags "voicehost ptts" -trimpath -ldflags "-s -w" -o "$out\inkshelfs-vo
 Pop-Location
 if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
-& (Join-Path $root "check_no_gpl.ps1") "$out\inkshelfs-voice.exe" "$out\ptts_ffi.dll"
+& (Join-Path $PSScriptRoot "check_no_gpl.ps1") "$out\inkshelfs-voice.exe" "$out\ptts_ffi.dll"
 if ($LASTEXITCODE -ne 0) { throw "GPL check failed" }
 Get-ChildItem $out -File | ForEach-Object { "{0,-28} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB) }
 Write-Host "[OK] $out" -ForegroundColor Green
@@ -90,5 +90,5 @@ if ($Release) {
         files = @($files) }
     $manifest = Join-Path $root "internal\voicepack\voicehost-win-x64.json"
     [System.IO.File]::WriteAllText($manifest, ($m | ConvertTo-Json -Depth 4) + "`n", (New-Object System.Text.UTF8Encoding $false))
-    Write-Host "[OK] Manifest pinned to $Release. Commit it, then run .\publish_voice.ps1" -ForegroundColor Green
+    Write-Host "[OK] Manifest pinned to $Release. Commit it, then run .\scripts\publish_voice.ps1" -ForegroundColor Green
 }

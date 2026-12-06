@@ -114,7 +114,10 @@
   }
   function paintCell(c, b) {
     Ink.paintCover(c.cover, b);
-    const [text, tone] = Ink.statusOf(b);
+    const [state, tone] = Ink.statusOf(b);
+    // Copies of one novel from different sites are told apart by their site.
+    const twin = b.site && data.books.some((x) => x !== b && x.kind === b.kind && String(x.title).toLowerCase() === String(b.title).toLowerCase());
+    const text = twin ? `${b.site} · ${state}` : state;
     set(c.status, text);
     if (c.status.className !== tone) c.status.className = tone;
     attr(c.open, 'aria-label', `${b.title}${b.kind === 'manga' ? ', manga' : ''}, ${text}`);
@@ -127,6 +130,7 @@
     cont = b;
     if (!b) return;
     if (contKey !== keyOf(b)) {
+      if (contKey) Ink.again(at.cont, 'rise'); // another book to continue
       contKey = keyOf(b);
       at.cont.replaceChildren(el('<button type="button" class="cover" data-do="open-cont"></button>'), el('<div><div><h2 class="cut2"></h2><p class="muted small cut2"></p></div><button type="button" class="btn main" data-do="continue"></button></div>'));
       $('.cover', at.cont).appendChild(Ink.cover(b));
@@ -154,7 +158,7 @@
     restore: () => Ink.openRestore(),
     find: () => Ink.goTab('discover', true),
     clear: () => { Object.assign(view, { show: 'All', state: 'Any', q: '' }); input.value = ''; paint(); },
-    kind: (b) => { view.kind = b.dataset.k; keepView(); paint(); },
+    kind: (b) => { view.kind = b.dataset.k; keepView(); paint(); Ink.again(at.grid, 'fade'); },
     open: (b) => { const x = find(b); if (x) Ink.openBook(x.kind, x.slug); },
     more: (b) => { const x = find(b); if (x) menu(x); },
     'open-cont': () => cont && Ink.openBook(cont.kind, cont.slug),

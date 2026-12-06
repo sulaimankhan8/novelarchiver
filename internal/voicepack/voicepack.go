@@ -61,7 +61,7 @@ func Phonon() Pack { return mustPack(phononJSON) }
 // VoiceHost is the voice program (inkshelfs-voice.exe and Phonon's
 // runtime, ptts_ffi.dll), from the InkShelfs GitHub release it names. It is
 // a separate download so InkShelfs.exe stays one small file for everyone
-// who never listens. build_voice.ps1 -Release rewrites its manifest.
+// who never listens. scripts/build_voice.ps1 -Release rewrites its manifest.
 func VoiceHost() Pack { return mustPack(voiceHostJSON) }
 
 // Bytes is the pack's download size.

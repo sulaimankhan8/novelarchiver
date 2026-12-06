@@ -66,7 +66,9 @@
       Ink.paintCover(n.firstElementChild, { title: g.title, cover: g.cover });
       set(title, Ink.nice(g.title));
       set(author, g.author || '');
-      set(text, own ? (own.sure ? 'In library' : 'You may already have this') : `${g.mostChapters ? `${sites > 1 ? 'Up to ' : ''}${many(g.mostChapters, 'chapter')}` : 'Chapter count unknown'} · ${many(sites, 'site')}`);
+      // A novel you have still lists its sites: another one is a separate copy.
+      const counts = `${g.mostChapters ? `${sites > 1 ? 'Up to ' : ''}${many(g.mostChapters, 'chapter')}` : 'Chapter count unknown'} · ${many(sites, 'site')}`;
+      set(text, own ? `${own.sure ? 'In library' : 'Maybe in library'}${own.site ? ` (${own.site})` : ''} · ${counts}` : counts);
       text.className = 'small ' + (own ? (own.sure ? 't-ok' : 't-warn') : 'muted');
       attr(n, 'aria-pressed', Ink.wide() ? !!beside && beside.key === g.key : null);
     });
@@ -371,14 +373,24 @@
       cmp.disabled = cmp.textContent === 'Compared';
       const sites = $('.pv-sites', root), html = hits.map((h, i) => `<button type="button" class="it" role="radio" aria-checked="${i === o.i}" data-do="site" data-i="${i}"><span class="ring"></span><span class="grow"><b>${esc(h.siteName)}</b></span><small>${esc(countOf(h))}</small></button>`).join('');
       if (sites.last !== html) { sites.last = html; sites.innerHTML = html; }
-      const [text, acts] = $('footer', root).children, sure = own && own.sure;
+      // The same novel from another site is a separate book: the site that's
+      // picked decides between Open (it's the copy you have) and Get.
+      const [text, acts] = $('footer', root).children, sure = own && own.sure, mine = isMine(own);
       text.hidden = !own;
-      set(text, own ? (own.sure ? `In library · from ${own.site}` : `You may already have this, from ${own.site}`) : '');
-      text.className = 'small ' + (sure ? 't-ok' : 't-warn');
-      const buttons = [own && ['open', 'Open', sure], (!sure) && ['get', error ? 'Try again' : d ? 'Get' : 'Loading…', !sure]].filter(Boolean);
+      set(text, !own ? '' : mine ? `In library · from ${own.site}` : sure ? `You have this from ${own.site}. Get makes a separate copy from ${hit().siteName}.` : `You may already have this, from ${own.site}`);
+      text.className = 'small ' + (mine ? 't-ok' : sure ? 'muted' : 't-warn');
+      const getLabel = error ? 'Try again' : d ? 'Get' : 'Loading…';
+      const buttons = mine ? [['open', 'Open', true]]
+        : sure ? [['get', getLabel, true], ['open', 'Open yours', false]]
+          : [own && ['open', 'Open', false], ['get', getLabel, true]].filter(Boolean);
       const bhtml = buttons.map((x) => `<button type="button" class="btn${x[2] ? ' main' : ''}" data-do="${x[0]}" style="flex:1"${x[0] === 'get' && !d && !error ? ' disabled' : ''}>${x[1]}</button>`).join('')
         + (sure ? `<button type="button" class="ib fill" aria-label="More choices" data-do="choices">${icon('more', 'b')}</button>` : '');
       if (acts.last !== bhtml) { acts.last = bhtml; acts.innerHTML = bhtml; }
+    }
+    // Whether the picked site is the copy in the library (by its link).
+    function isMine(own) {
+      const d = now();
+      return !!own && !!((d && d.existingSlug) || added(hit().url, d && d.url));
     }
     function previewOwned() {
       const d = now(), got = added(hit().url, d && d.url);
@@ -436,8 +448,9 @@
       choices: () => {
         const own = previewOwned(), d = now(), same = (d && d.existingSlug) || added(hit().url, d && d.url);
         Ink.sheet({ title: b.title, cancel: 'Close', items: [
+          // Get (a separate copy) is a button of its own; this moves yours instead.
           own && d && !same && { menu: 'Change to this site…', hint: hit().siteName, run: () => Ink.changeSite(own.slug, hit().url) },
-          d && !same ? { menu: 'Get a separate copy', run: () => addNovel(d, hit().url, b.title) } : { info: 'This is the copy in your library', hint: hit().siteName }].filter(Boolean) });
+          same && { info: 'This is the copy in your library', hint: hit().siteName }].filter(Boolean) });
       },
     });
     paintPage();

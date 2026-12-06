@@ -6,8 +6,8 @@
 // the app's Go core directly (an Android app can't start a helper program).
 //
 // Build with -tags ptts and the library where the cgo flags below look:
-// build\voice\ on Windows (build_voice.ps1), build/android/arm64-v8a/ for
-// Android (build_apk.ps1). ptts.h is the library's header, copied verbatim.
+// build\voice\ on Windows (scripts/build_voice.ps1), build/android/arm64-v8a/ for
+// Android (scripts/build_apk.ps1). ptts.h is the library's header, copied verbatim.
 package ptts
 
 /*

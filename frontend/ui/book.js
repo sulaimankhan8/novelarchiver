@@ -24,7 +24,7 @@
     const more = (c.original ? ' · Original' : '') + (c.revised ? ' · Edited' : '') + (c.read ? ' · Read' : '');
     if (opening || pages) return ['Downloading' + (pages && pages[1] ? ` · page ${num(pages[0])} of ${num(pages[1])}` : '') + more, 't-ok'];
     if (c.state === 'ok') return [(c.removed ? 'Removed from site · kept' : 'Saved') + (c.pages ? ` · ${many(c.pages, 'page')} · ${size(c.bytes)}` : '') + more, ''];
-    if (c.state === 'failed') return [c.waiting ? 'Waiting · failed before' : `Failed${c.error ? ' · ' + c.error : ''}`, 't-bad'];
+    if (c.state === 'failed') return [c.waiting ? 'Waiting · failed before' : `Failed${c.error ? ' · ' + Ink.plain(c.error).short : ''}`, 't-bad'];
     if (c.state === 'locked') return ['Paid on site' + more, ''];
     if (c.state === 'gone') return ['Not on the site', ''];
     return [(c.waiting ? 'Waiting' : 'Not saved') + more, ''];
@@ -33,9 +33,10 @@
   const pagesOf = (b, c) => (b.kind === 'manga' ? data.pages.get(`${Ink.idOf(b)}/${c.key}`) : null);
 
   // The chapter list, on a book's page and in the reader's Contents.
-  Ink.chapterList = (scroller, box, o) => { // o: open(c), more(c)?, book()
+  Ink.chapterList = (scroller, box, o) => { // o: open(c), more(c)?, book(), watch?, above?
     let shown = [], opening = [], picked = null;
     const list = Ink.longList(scroller, box, {
+      watch: o.watch, above: o.above,
       make() {
         const r = el(`<div role="listitem"><button type="button" class="row" data-do="open"><span class="pick">${icon('check')}</span><span class="names"><b class="cut"></b><small class="cut"></small></span><span class="tag"></span></button>${o.more ? `<button type="button" class="ib" data-do="more">${icon('more', 's b')}</button>` : ''}</div>`);
         r.parts = { open: $('.row', r), name: $('b', r), sub: $('small', r), tag: $('.tag', r), more: $('.ib', r) };
@@ -76,7 +77,12 @@
       refresh() { opening = openingIds(o.book()); list.refresh(); },
       pick(set) { picked = set; box.classList.toggle('picking', !!set); list.refresh(); },
       index: (n) => shown.findIndex((c) => c.number === n),
-      go(n) { const i = shown.findIndex((c) => c.number >= n); if (i >= 0) list.go(i); },
+      // The chapter, or the nearest one shown (in either order).
+      go(n) {
+        let i = shown.findIndex((c) => c.number === n);
+        if (i < 0) shown.forEach((c, j) => { if (i < 0 || Math.abs(c.number - n) < Math.abs(shown[i].number - n)) i = j; });
+        if (i >= 0) list.go(i);
+      },
       sees(n) { const i = shown.findIndex((c) => c.number === n); return i < 0 || list.sees(i); },
     };
   };
@@ -92,36 +98,43 @@
           <button type="button" class="ib" aria-label="Go to chapter" data-do="goto">${icon('search')}</button>
           <button type="button" class="ib" aria-label="More for this book" data-do="menu">${icon('more', 'b')}</button></div>
         <div class="bk-info"><span data-at="cover"></span><div><h1 class="cut2" data-at="title"></h1><p class="cut muted small" data-at="site"></p><p class="cut muted small" data-at="read"></p>
-          <button type="button" class="text" data-do="about">About this book</button></div></div>
-        <p class="bk-about only-wide" data-at="about"></p>
+          <button type="button" class="text only-wide" data-do="about">About this book</button></div></div>
+        <div class="bk-desc"><p class="bk-about" data-at="about"></p><button type="button" class="text quiet" data-do="about">More about this book</button></div>
         <div class="bk-do"><button type="button" class="btn main" data-do="main" data-at="main"></button>
           <button type="button" class="ib fill" aria-label="${comic ? 'Download next 10' : 'Listen'}" data-do="${comic ? 'ten' : 'listen'}" data-at="listen">${icon(comic ? 'down' : 'phones')}<span class="only-wide" aria-hidden="true" data-at="listenText">Listen</span></button>
           <button type="button" class="ib fill only-wide" aria-label="More for this book" data-do="menu">${icon('more', 'b')}</button></div></div>
-        <div class="line bk-line"><p class="cut" data-at="line" aria-live="polite"></p><button type="button" class="text" data-do="line" data-at="lineDo"></button></div>
-        <div class="line warn" role="status" data-at="problem" hidden><p></p><button type="button" class="text" data-do="check">${Ink.actHTML('Try again')}</button></div>
-        <div class="line" data-at="note" hidden><p class="cut"></p><button type="button" class="text" data-do="note"></button></div>
+        <div class="line bk-line" data-at="lineBox"><p class="cut" data-at="line" aria-live="polite"></p><button type="button" class="text" data-do="line" data-at="lineDo"></button></div>
         <div class="backline" data-at="back" hidden><button type="button" class="text" data-do="go-back"></button><button type="button" class="ib" aria-label="Stay here and close this" data-do="drop-back">${icon('x')}</button></div></div>
-      <div class="bk-main"><div class="bk-find"><div class="hs" role="group" aria-label="Show chapters" data-at="filters"></div>
-          <button type="button" class="text quiet only-wide" data-do="goto">Go to chapter</button><button type="button" class="text quiet only-wide" data-do="here" data-at="here2">You’re here</button></div>
-        <div class="bk-list"><div class="scroll" data-at="scroll"><div class="rows" role="list" aria-label="Chapters" data-at="rows"></div></div>
-          <button type="button" class="btn bk-here" data-do="here" data-at="here" hidden>You’re here</button></div></div></section>`);
+      <div class="bk-main" data-at="chapters"><div class="bk-find" data-at="find">
+          <label class="bk-q">${icon('search', 's')}<input type="search" data-at="q" placeholder="Search chapters" aria-label="Search chapters by number or title" enterkeyhint="search" autocomplete="off" spellcheck="false"></label>
+          <button type="button" class="text quiet" data-do="here" data-at="here2">You’re here</button>
+          <div class="hs" role="group" aria-label="Show chapters" data-at="filters"></div>
+          <p class="bk-none" data-at="none" hidden></p></div>
+        <div class="bk-list"><div class="scroll" data-at="scroll"><div class="rows" role="list" aria-label="Chapters" data-at="rows"></div></div></div></div></section>`);
     const at = {};
     $$('[data-at]', root).forEach((n) => { at[n.dataset.at] = n; });
 
     const known = Ink.book(kind, slug);
     let b = data.details.get(id) || null; // with chapters
     const info = () => b || Ink.book(kind, slug) || known || { kind, slug, title: '', chapters: [] };
-    let filter = opts.filter || 'All', newest = false, placed = false, jump = opts.at || 0;
-    let picked = null, lineRun = null, noteRun = null, coverEl = null, drawn = null;
+    let filter = opts.filter || 'All', newest = false, placed = false, jump = opts.at || 0, q = '';
+    let picked = null, lineRun = null, coverEl = null, drawn = null;
 
-    const list = Ink.chapterList(at.scroll, at.rows, {
+    // On a phone the whole page scrolls, list and all; on a wide screen the
+    // list scrolls beside the book's details.
+    // (wide: the list has its own scroller, as on desktop and a phone on its side)
+    const wide = () => getComputedStyle(at.scroll).overflowY !== 'visible';
+    const scroller = () => (wide() ? at.scroll : root);
+    const list = Ink.chapterList(scroller, at.rows, {
       book: () => b || { kind, place: 0, chapters: [], index: new Map(), slug },
       open: (c) => { if (picked) toggle(c); else open(c); },
       more: (c) => chapterMenu(c),
+      watch: [root, at.scroll],
+      above: () => (wide() ? 0 : at.find.offsetHeight), // the search bar stays at the top
     });
-    const hereBtn = () => { at.here2.disabled = !b || !b.place || list.index(b.place) < 0; at.here.hidden = !b || !b.place || !!picked || list.index(b.place) < 0 || list.sees(b.place); };
-    let hereTimer = 0;
-    at.scroll.addEventListener('scroll', () => { if (!hereTimer) hereTimer = setTimeout(() => { hereTimer = 0; hereBtn(); }, 120); }, { passive: true });
+    const hereBtn = () => { at.here2.disabled = !b || !b.place || list.index(b.place) < 0; };
+    // The search bar gets a soft shadow once it's pinned over the list.
+    root.addEventListener('scroll', () => { at.find.classList.toggle('stuck', !wide() && root.scrollTop >= at.chapters.offsetTop - 1); }, { passive: true });
 
     // ---- the top
     function paintTop() {
@@ -131,7 +144,9 @@
       Ink.tint(at.top, x);
       attr(root, 'aria-label', x.title);
       set(at.title, x.title);
-      set(at.about, (b && b.about) || '');
+      const about = (b && b.about) || x.about || '';
+      set(at.about, about || 'No description on the site.'); // known from the library list too
+      at.about.classList.toggle('muted', !about);
       set(at.site, [x.author, x.site, x.status].filter(Boolean).join(' · '));
       set(at.read, `${num(x.read)} of ${num(x.total)} read · ${num(x.saved)} saved`);
       const js = Ink.jobsOf(x), doing = js.some((j) => j.kind !== 'check');
@@ -159,29 +174,24 @@
         text = { edits: 'Checking for edits', open: 'Downloading a chapter' }[j.kind] || 'Downloading';
         if (j.total) text += ` ${num(j.done || 0)} of ${num(j.total)}`;
         label = 'Pause'; tone = 't-ok'; lineRun = () => Ink.job('pause', jid);
+        if (j.why === 'stalled') { text = Ink.WHY.stalled; tone = 't-warn'; } // nothing has come back for a while
       }
-      if ((j = job('problem'))) { const jid = j.id; text = `Problem: ${j.error || 'the download stopped'}`; label = 'Try again'; tone = 't-bad'; lineRun = () => Ink.job('resume', jid); }
+      if ((j = job('problem'))) { const jid = j.id; text = j.error ? Ink.plain(j.error).title : 'The download stopped'; label = 'Try again'; tone = 't-bad'; lineRun = () => Ink.job('resume', jid); }
       if ((j = job('needs'))) { const url = j.checkUrl; text = `${x.site || 'The site'} needs you`; label = 'Verify'; tone = 't-warn'; lineRun = () => Ink.verify(url); }
       if (js.some((c) => c.kind === 'check' && (c.state === 'running' || c.state === 'waiting')) && !job('needs')) { text = 'Reading the chapter list'; label = 'Checking…'; tone = ''; off = true; }
+      // Notes about the chapters, and problems, use the same line (so nothing
+      // appears above the list and pushes it down) when nothing more
+      // pressing is going on.
+      const busy = js.length > 0, problem = data.problems.get(id), notes = b ? notesOf() : [];
+      if (problem && !job('needs')) { text = Ink.plain(problem).title; label = 'Try again'; tone = 't-bad'; off = false; lineRun = () => Ink.check(info()); }
+      else if (notes.length && !busy && !(newOnes.length && !x.keepUp) && !x.more) {
+        const one = notes.length === 1 ? notes[0] : { label: `${notes.length} notes about these chapters`, act: 'See', tone: notes[0].tone, run: notesSheet };
+        text = one.label; tone = one.tone || ''; label = one.act || 'See'; lineRun = one.act ? one.run : notesSheet;
+      }
       set(at.line, text);
       at.line.className = 'cut ' + tone;
       Ink.act(at.lineDo, label);
       at.lineDo.disabled = off;
-
-      const problem = data.problems.get(id);
-      at.problem.hidden = !problem;
-      set($('p', at.problem), problem || '');
-      const notes = b ? notesOf() : [];
-      at.note.hidden = !notes.length || !!problem;
-      if (notes.length) {
-        const one = notes.length === 1 ? notes[0] : { label: `${notes.length} notes about these chapters`, act: 'See', tone: notes[0].tone, run: notesSheet };
-        const p = $('p', at.note), btn = $('button', at.note);
-        set(p, one.label);
-        p.className = 'cut ' + (one.tone || '');
-        Ink.act(btn, one.act || '');
-        btn.hidden = !one.act;
-        noteRun = one.run;
-      }
       at.back.hidden = !x.back;
       set($('.text', at.back), x.back ? `Back to Ch. ${num(x.back)}` : '');
     }
@@ -210,8 +220,21 @@
     }
 
     // ---- the list
+    // Search: a number finds chapters starting with it, words find titles.
+    function matches(c) {
+      const t = q.trim().toLowerCase();
+      if (!t) return true;
+      if (/^\d+$/.test(t)) return String(c.number).startsWith(t) || String(c.title).toLowerCase().includes(t);
+      return String(c.title).toLowerCase().includes(t) || nameOf(c).toLowerCase().includes(t);
+    }
+    const shownNow = () => b.chapters.filter(FILTERS[filter]).filter(matches);
     function paintList() {
-      if (!b) { at.rows.style.height = `calc(${info().total || 0} * var(--rowh, 64px))`; return; }
+      if (!b) {
+        // Room for everything before the chapters arrive, so nothing moves.
+        at.rows.style.height = `calc(${info().total || 0} * var(--rowh, 64px))`;
+        if (!at.filters.firstChild) at.filters.innerHTML = `<button type="button" class="chip" aria-pressed="true" disabled>All ${num(info().total || 0)}</button>`;
+        return;
+      }
       const counts = Object.keys(FILTERS).map((k) => [k, b.chapters.filter(FILTERS[k]).length]).filter((x) => x[1] || x[0] === filter || x[0] === 'All');
       const key = JSON.stringify([counts, filter]);
       if (key !== drawn) {
@@ -220,21 +243,30 @@
         at.filters.innerHTML = counts.map(([k, n]) => `<button type="button" class="chip" data-do="filter" data-k="${esc(k)}" aria-pressed="${k === filter}">${esc(k)} ${num(n)}</button>`).join('');
         at.filters.scrollLeft = x;
       }
-      let chapters = b.chapters.filter(FILTERS[filter]);
+      let chapters = shownNow();
       if (newest) chapters = chapters.slice().reverse();
       list.show(chapters);
+      at.none.hidden = chapters.length > 0;
+      set(at.none, q.trim() ? `No chapter matches “${q.trim()}”` : 'No chapters here');
       if (!placed && !root.hidden && root.isConnected) {
         placed = true;
-        toChapter(jump || b.place);
+        // A phone opens at the top, where the book's actions are; "You're
+        // here" in the search bar goes to your place. A wide screen shows it.
+        if (jump || wide()) toChapter(jump || b.place);
         jump = 0;
       }
       hereBtn();
     }
     function toChapter(n) {
       if (!n) return;
-      const i = list.index(n);
-      if (newest) { if (i >= 0) at.scroll.scrollTop = Math.max(0, at.rows.offsetTop + (i - 1) * at.rows.offsetHeight / Math.max(1, b.chapters.filter(FILTERS[filter]).length)); } else list.go(n);
+      list.go(n);
       hereBtn();
+    }
+    // After the list changes on a phone, its start is put under the search
+    // bar if you were already down in the list.
+    function toListStart() {
+      if (wide()) { at.scroll.scrollTop = 0; return; }
+      if (root.scrollTop > at.chapters.offsetTop) root.scrollTop = at.chapters.offsetTop;
     }
     function paint() {
       b = data.details.get(id) || b;
@@ -317,25 +349,17 @@
         ].filter(Boolean),
       });
     }
-    function goTo() {
-      if (!b) return;
-      const o = { q: '' };
-      const match = () => {
-        const q = o.q.trim().toLowerCase();
-        if (!q) return null;
-        if (/^\d+$/.test(q)) return b.chapters[b.index.get(+q)] || null;
-        return b.chapters.find((c) => String(c.title).toLowerCase().includes(q)) || null;
-      };
-      const first = b.chapters[0], last = b.chapters[b.chapters.length - 1];
-      Ink.sheet(() => {
-        const c = match();
-        return {
-          title: 'Go to chapter', text: c ? nameOf(c) : o.q.trim() ? 'No chapter matches' : `${first ? num(first.number) : 0} to ${last ? num(last.number) : 0}, or words from a title`,
-          items: [{ field: 'Number or title', value: o.q, set: (v) => { o.q = v; } }], cancel: 'Cancel', go: 'Go', idle: !c,
-          run: () => { filter = 'All'; paintList(); toChapter(c.number); },
-        };
-      });
+    // The search icon takes you to the search box, above the chapters.
+    function findChapter() {
+      if (!wide() && root.scrollTop < at.chapters.offsetTop) root.scrollTo({ top: at.chapters.offsetTop, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      at.q.focus({ preventScroll: true });
     }
+    let typing = 0;
+    at.q.addEventListener('input', () => {
+      clearTimeout(typing);
+      typing = setTimeout(() => { q = at.q.value; if (b) { paintList(); toListStart(); Ink.again(at.rows, 'fade'); } }, 120);
+    });
+    at.q.addEventListener('keydown', (e) => { if (e.key === 'Escape' && at.q.value) { e.preventDefault(); e.stopPropagation(); at.q.value = ''; q = ''; paintList(); } });
     function downloadSheet() {
       if (!b) return;
       const here = b.place || 1, { all: l, on } = ahead();
@@ -397,7 +421,7 @@
 
     taps(root, {
       back: () => Ink.back(),
-      goto: goTo,
+      goto: findChapter,
       menu,
       about: () => b && Ink.sheet({
         title: b.title, text: b.about || 'No description on the site.', cancel: 'Close', items: [
@@ -416,16 +440,14 @@
       listen: () => Ink.listen(slug),
       ten: () => { const l = next10(); if (l.length) get(l); },
       line: () => lineRun && lineRun(),
-      check: () => Ink.check(info()),
-      note: () => noteRun && noteRun(),
       'go-back': () => (comic ? Ink.lookBack : Ink.goBackTo)(slug),
       'drop-back': () => { if (b) b.back = 0; at.back.hidden = true; call('DropBack').then(() => Ink.changed(id), oops); },
       filter: (btn) => {
         filter = btn.dataset.k;
         paintList();
         if (picked) paintPicked();
-        at.scroll.scrollTop = 0;
-        if (filter === 'All') toChapter(b.place);
+        toListStart();
+        Ink.again(at.rows, 'fade');
       },
       here: () => toChapter(b.place),
     });
@@ -455,7 +477,7 @@
 
     const page = {
       el: root, name: 'book', as: { kind, slug },
-      go(n) { if (b) { filter = 'All'; paintList(); toChapter(n); } else { jump = n; } },
+      go(n) { if (b) { filter = 'All'; q = ''; at.q.value = ''; paintList(); toChapter(n); } else { jump = n; } },
       shown() {
         if (b && !placed) paintList();
         else hereBtn();
@@ -463,7 +485,7 @@
       back() { if (!picked) return false; unpick(); return true; },
       esc() { if (!picked) return false; unpick(); return true; },
       leave() { if (picked) unpick(); },
-      gone() { if (picked) unpick(); off.forEach((f) => f()); clearTimeout(saveTimer); clearTimeout(pageTimer); clearTimeout(hereTimer); },
+      gone() { if (picked) unpick(); off.forEach((f) => f()); clearTimeout(saveTimer); clearTimeout(pageTimer); clearTimeout(typing); },
     };
     paint();
     // What's shown first may be from before you last read or listened.
@@ -471,11 +493,11 @@
     ['touchstart', 'wheel', 'mousedown', 'keydown'].forEach((ev) => root.addEventListener(ev, () => { touched = true; }, { passive: true, once: true }));
     const before = b && b.place;
     Ink.detail(id).then((d) => {
-      if (before && d.place !== before && !touched && !opts.at && filter === 'All') toChapter(d.place);
+      if (before && d.place !== before && !touched && !opts.at && filter === 'All' && wide()) toChapter(d.place);
     }, (e) => {
       if (b) return;
       const main = $('.bk-main', root);
-      main.innerHTML = `<div class="empty"><p>${esc(e.message)}</p><button type="button" class="btn main" data-do="back">Back</button></div>`;
+      main.innerHTML = `<div class="empty"><p>${esc(Ink.plain(e).title)}</p><button type="button" class="btn main" data-do="back">Back</button></div>`;
     });
     return page;
   }

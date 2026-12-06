@@ -492,7 +492,7 @@
       const p = data.pages.get(`${id}/${key}`);
       if (error) return [`Couldn’t download Ch. ${num(n)}: ${error}`, false, ['Try again', retry]];
       if (j && j.state === 'needs') return ['The site asks you to verify.', false, ['Verify', () => Ink.verify(j.checkUrl)]];
-      if (j && j.state === 'problem') return [j.error || 'It stopped.', false, ['Try again', () => Ink.job('resume', j.id)]];
+      if (j && j.state === 'problem') return [j.error ? Ink.plain(j.error).title : 'It stopped.', false, ['Try again', () => Ink.job('resume', j.id)]];
       if (j && j.state === 'paused') return ['This download is paused.', false, ['Resume', () => Ink.job('resume', j.id)]];
       if (j && j.state === 'waiting' && j.why) return [Ink.WHY[j.why] || `Downloading chapter ${num(n)}…`, true, null];
       return [p && p[1] ? `Downloading chapter ${num(n)} · page ${num(p[0])} of ${num(p[1])}` : `Downloading chapter ${num(n)}…`, true, null];

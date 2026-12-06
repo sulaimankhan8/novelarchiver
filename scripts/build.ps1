@@ -1,3 +1,9 @@
+# Builds the Windows desktop app.
+#   .\scripts\build.ps1   -> dist\latest\InkShelfs.exe (Wails also leaves build\bin\InkShelfs.exe)
+# Works from any folder: it moves to the project folder first.
+$root = Split-Path $PSScriptRoot
+Set-Location $root
+
 Write-Host "=======================================================" -ForegroundColor Cyan
 Write-Host "          InkShelfs - Production Build" -ForegroundColor Cyan
 Write-Host "=======================================================" -ForegroundColor Cyan
@@ -45,13 +51,14 @@ Write-Host "[BUILD] Compiling desktop binary with Wails..." -ForegroundColor Cya
 if ($LASTEXITCODE -eq 0 -and (Test-Path "build\bin\InkShelfs.exe")) {
     & "$PSScriptRoot\check_no_paths.ps1" "build\bin\InkShelfs.exe"
     if ($LASTEXITCODE -ne 0) { exit 1 }
-    Copy-Item "build\bin\InkShelfs.exe" "InkShelfs.exe" -Force
-    $size = (Get-Item "InkShelfs.exe").Length
+    New-Item -ItemType Directory -Force "dist\latest" | Out-Null
+    Copy-Item "build\bin\InkShelfs.exe" "dist\latest\InkShelfs.exe" -Force
+    $size = (Get-Item "dist\latest\InkShelfs.exe").Length
     $sizeMb = [math]::Round($size / 1MB, 2)
     Write-Host ""
     Write-Host "=======================================================" -ForegroundColor Green
     Write-Host "[SUCCESS] Binary compiled successfully!" -ForegroundColor Green
-    Write-Host "Output: InkShelfs.exe ($sizeMb MB)" -ForegroundColor Green
+    Write-Host "Output: dist\latest\InkShelfs.exe ($sizeMb MB)" -ForegroundColor Green
     Write-Host "=======================================================" -ForegroundColor Green
 } else {
     Write-Host "[ERROR] Build failed. Check compiler errors above." -ForegroundColor Red

@@ -323,7 +323,8 @@
   })));
   const OPEN = [['both', 'On'], ['novels', 'Novels only'], ['manga', 'Manga only'], ['off', 'Off']];
   const SECTIONS = {
-    Appearance: ['Theme', () => [
+    Appearance: ['Style and theme', () => [
+      { seg: 'Style', value: Ink.store.text('ink-style') === 'paper' ? 'paper' : 'midnight', opts: [['midnight', 'Midnight'], ['paper', 'Paper']], pick: (v) => { Ink.store.put('ink-style', v); Ink.applyTheme(); Ink.emit('settings'); }, hint: 'Midnight is blue-black and gold. Paper is black and white, like a printed book.' },
       { seg: 'Theme', value: set().theme || 'system', opts: [['light', 'Light'], ['sepia', 'Sepia'], ['dark', 'Dark'], ['system', 'System']], pick: (v) => save({ theme: v }), hint: Ink.readerTheme() ? `The reader is set to ${Ink.readerTheme()}. You can change that in Reading.` : 'The reader uses the same theme.' }]],
     Reading: ['Font, text size and manga mode', () => [{ head: 'Novels' }].concat(Ink.readingRows(), [
       { say: 'The rain had stopped by the time she reached the old bookshop. She pushed the door open, and the bell above it rang once.', style: Ink.readingStyle() },

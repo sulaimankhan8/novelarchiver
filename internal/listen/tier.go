@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Device tiers (see reports/listen-spikes.md, S2):
+// Device tiers (see docs/research/listen-spikes.md, S2):
 //
 //	live   RTF <= 0.5   renders far faster than it plays
 //	ahead  0.5 < RTF <= 1.0   keeps up, just: render a few chapters ahead
