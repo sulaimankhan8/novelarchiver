@@ -1,4 +1,4 @@
-# NovelArchiver ProGuard / R8 rules
+# InkShelfs ProGuard / R8 rules
 
 -keepattributes *Annotation*
 

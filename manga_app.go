@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"novelarchiver/internal/jobs"
 	"novelarchiver/internal/manga"
 )
 
@@ -21,11 +23,12 @@ type MangaApp struct {
 }
 
 // newMangaApp opens the manga library, sharing the novel side's site window
-// (one "verify you are human" session for both).
-func newMangaApp(win manga.SiteWindow) *MangaApp {
+// (one "verify you are human" session for both) and its job list.
+func newMangaApp(win manga.SiteWindow, list *jobs.List) *MangaApp {
 	m := &MangaApp{}
 	opts := manga.ServiceOptions{
 		Browser: win,
+		Jobs:    list,
 		Emit: func(ev string, data any) {
 			if m.ctx != nil {
 				runtime.EventsEmit(m.ctx, "manga:"+ev, data)
@@ -55,8 +58,15 @@ func (m *MangaApp) ok() error {
 
 func (m *MangaApp) startup(ctx context.Context) {
 	m.ctx = ctx
-	if m.svc != nil && m.svc.GetSettings().CheckOnOpen {
-		go m.svc.CheckAll(true)
+	if m.svc == nil {
+		return
+	}
+	m.svc.AddLeftovers()
+	if m.svc.GetSettings().CheckOnOpen {
+		go func() {
+			time.Sleep(4 * time.Second) // let the window show first
+			m.svc.CheckAll(true)
+		}()
 	}
 }
 
@@ -98,6 +108,12 @@ func (m *MangaApp) Series(slug string) (*manga.SeriesDetail, error) {
 	}
 	return m.svc.Series(slug)
 }
+func (m *MangaApp) DownloadPage(slug string, key, page int, mobile bool) (*manga.PageResult, error) {
+	if err := m.ok(); err != nil {
+		return nil, err
+	}
+	return m.svc.DownloadPage(slug, key, page, mobile)
+}
 func (m *MangaApp) Preview(url string) (*manga.SeriesPreview, error) {
 	if err := m.ok(); err != nil {
 		return nil, err
@@ -127,6 +143,48 @@ func (m *MangaApp) DownloadKeys(slug string, keys []int) error {
 		return err
 	}
 	return m.svc.DownloadKeys(slug, keys)
+}
+func (m *MangaApp) OpenChapter(slug string, key int, mobile bool) (string, error) {
+	if err := m.ok(); err != nil {
+		return "", err
+	}
+	return m.svc.OpenChapter(slug, key, mobile)
+}
+func (m *MangaApp) Redownload(slug string) error {
+	if err := m.ok(); err != nil {
+		return err
+	}
+	return m.svc.Redownload(slug)
+}
+func (m *MangaApp) SetKeepUp(slug string, on bool) error {
+	if err := m.ok(); err != nil {
+		return err
+	}
+	return m.svc.SetKeepUp(slug, on)
+}
+func (m *MangaApp) ClearNew(slug string) error {
+	if err := m.ok(); err != nil {
+		return err
+	}
+	return m.svc.ClearNew(slug)
+}
+func (m *MangaApp) MarkRead(slug string, keys []int, read bool) error {
+	if err := m.ok(); err != nil {
+		return err
+	}
+	return m.svc.MarkRead(slug, keys, read)
+}
+func (m *MangaApp) GoBack(slug string) (int, error) {
+	if err := m.ok(); err != nil {
+		return 0, err
+	}
+	return m.svc.GoBack(slug)
+}
+func (m *MangaApp) DropBack(slug string) error {
+	if err := m.ok(); err != nil {
+		return err
+	}
+	return m.svc.DropBack(slug)
 }
 func (m *MangaApp) RetryFailed(slug string) error {
 	if err := m.ok(); err != nil {
@@ -183,36 +241,8 @@ func (m *MangaApp) SetReadMode(slug, mode string) error {
 	return m.svc.SetReadMode(slug, mode)
 }
 
-// ---- queue and settings ----
+// ---- settings ----
 
-func (m *MangaApp) Activity() manga.Activity {
-	if m.svc == nil {
-		return manga.Activity{Queue: []manga.Job{}}
-	}
-	return m.svc.Activity()
-}
-func (m *MangaApp) RemoveQueued(id int) {
-	if m.svc != nil {
-		m.svc.RemoveQueued(id)
-	}
-}
-// CancelJob stops one manga download (or drops it from the queue).
-func (m *MangaApp) CancelJob(id int) {
-	if m.svc != nil {
-		m.svc.CancelJob(id)
-	}
-}
-
-func (m *MangaApp) CancelCurrent() {
-	if m.svc != nil {
-		m.svc.CancelCurrent()
-	}
-}
-func (m *MangaApp) CancelAll() {
-	if m.svc != nil {
-		m.svc.CancelAll()
-	}
-}
 func (m *MangaApp) GetSettings() manga.Settings {
 	if m.svc == nil {
 		return manga.Settings{}

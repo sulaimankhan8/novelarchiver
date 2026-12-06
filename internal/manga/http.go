@@ -111,6 +111,7 @@ func (c *Client) Do(ctx context.Context, r Request) (*fetch.Page, error) {
 		}
 		p, err := c.once(ctx, r)
 		if err == nil {
+			fetch.Alive(ctx)
 			return p, nil
 		}
 		last = err

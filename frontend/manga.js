@@ -18,7 +18,8 @@
   const onPhone = () => NA && NA.state && NA.state.platform === 'android';
 
   const M = {
-    lib: [], activity: { current: null, queue: [] }, settings: null,
+    lib: [], settings: null,
+    page: {}, // page progress of chapters being saved: "slug/key" -> { done, total }
     series: null, seriesSlug: '', chFilter: 'all', chQuery: '', chShowAll: false,
     chOrder: 'asc', select: null, reader: null, addSteps: null, sitesTab: 'novel',
   };
@@ -41,7 +42,7 @@
     M.chOrder = NA.store.get('ma-chorder', 'asc');
     M.sitesTab = NA.store.get('ma-sitestab', 'novel');
     wireEvents();
-    await Promise.all([loadLib(), loadActivity(), loadSettings()]);
+    await Promise.all([loadLib(), loadSettings()]);
     // Repaint the page with manga turned on, without disturbing a link the
     // user is already typing.
     const r = NA.route();
@@ -51,10 +52,6 @@
   }
   async function loadLib() {
     try { M.lib = (await call('Library')) || []; } catch (e) { M.lib = []; }
-  }
-  async function loadActivity() {
-    try { M.activity = (await call('Activity')) || { current: null, queue: [] }; } catch (e) {}
-    paintJobs();
   }
   async function loadSettings() {
     try { M.settings = await call('GetSettings'); } catch (e) {}
@@ -67,13 +64,11 @@
     return /^(manga|manhwa|manhua)$/i.test(t) ? t.charAt(0).toUpperCase() + t.slice(1).toLowerCase() : 'Manga';
   };
   const sizeOf = (b) => NA.mb(b);
-  // Several series download at once (one per site): every running job.
-  const runningJobs = () => (M.activity.running && M.activity.running.length ? M.activity.running : (M.activity.current ? [M.activity.current] : []));
-  const jobFor = (slug) => runningJobs().find((j) => j.slug === slug) || null;
-  const busyWith = (slug) => !!jobFor(slug);
-  // Manga, Manhwa or Manhua for a series in the library.
-  const kindOfSlug = (slug) => { const it = (M.lib || []).find((x) => x.slug === slug); return kindOf(it && it.type); };
-  const queuedFor = (slug) => (M.activity.queue || []).some((j) => j.slug === slug);
+  // The job list is shared with novels (app.js keeps it).
+  const jobsOf = (slug) => NA.state.jobs.jobs.filter((j) => j.media === 'manga' && j.slug === slug);
+  const jobFor = (slug) => jobsOf(slug).find((j) => j.state === 'running') || null;
+  const saving = (slug) => jobsOf(slug).find((j) => j.state === 'running' && (j.kind === 'download' || j.kind === 'open')) || null;
+  const checking = (slug) => jobsOf(slug).some((j) => j.kind === 'check' && (j.state === 'running' || j.state === 'waiting'));
   const seriesHref = (slug) => `#/manga/${enc(slug)}`;
   const readHref = (slug, key) => `#/read/${enc(slug)}/${key}`;
 
@@ -84,20 +79,24 @@
       _manga: true, slug: it.slug, title: it.title, author: it.siteName, site: it.siteName, cover: it.cover,
       type: kindOf(it.type), totalChapters: it.total, lastRead: it.readNumber || 0, readKey: it.readKey, firstKey: it.firstKey,
       lastReadAt: it.readAt || '', addedAt: it.addedAt, updatedAt: it.readAt || it.addedAt,
-      failedCount: it.failed, lastNew: it.newChapters || 0, lastNewAt: it.newChapters ? new Date().toISOString() : '',
+      failedCount: it.failed, newCount: it.newChapters || 0, finished: it.finished,
       status: it.status, sizeBytes: it.bytes, downloaded: it.downloaded, url: it.url,
     };
   }
 
   function badge(n) {
+    const js = jobsOf(n.slug);
+    const st = (v) => js.some((j) => j.state === v);
+    if (st('needs')) return '<span class="book__badge book__badge--amber"><span class="dot" style="background:#8A5A00"></span>Needs you</span>';
+    if (st('problem')) return `<span class="book__badge book__badge--red">${NA.icon('alert', 12, 2.4)} Problem</span>`;
     const cur = jobFor(n.slug);
-    if (cur) {
-      if (cur.kind === 'update') return `<span class="book__badge">${NA.spinner(11, '#E0794F')} Checking</span>`;
+    if (cur && !n.failedCount) {
+      if (cur.kind === 'check') return `<span class="book__badge">${NA.spinner(11, '#E0794F')} Checking</span>`;
       return `<span class="book__badge"><span class="dot"></span>Saving ${cur.total ? `${cur.done}/${cur.total}` : ''}</span>`;
     }
-    if (queuedFor(n.slug)) return '<span class="book__badge"><span class="dot" style="background:#B5AC9E"></span>Queued</span>';
+    if (!n.failedCount && (st('waiting') || st('paused'))) return `<span class="book__badge"><span class="dot" style="background:#B5AC9E"></span>${st('waiting') ? 'Waiting' : 'Paused'}</span>`;
     if (n.failedCount) return `<span class="book__badge book__badge--red">${NA.icon('alert', 12, 2.4)} ${NA.num(n.failedCount)} failed</span>`;
-    if (n.lastNew) return `<span class="book__badge book__badge--green"><span class="dot" style="background:#2F6B3F"></span>${NA.plural(n.lastNew, 'new chapter')}</span>`;
+    if (n.newCount) return `<span class="book__badge book__badge--green"><span class="dot" style="background:#2F6B3F"></span>${NA.plural(n.newCount, 'new chapter')}</span>`;
     return '';
   }
 
@@ -125,7 +124,7 @@
     if (!it) return;
     const items = [{ label: 'Open series page', fn: () => { location.hash = seriesHref(slug); } }];
     if (it.readKey) items.push({ label: 'Continue reading', fn: () => { location.hash = readHref(slug, it.readKey); } });
-    items.push({ label: 'Check for new chapters', fn: () => act(() => call('CheckUpdates', slug), 'Checking for new chapters…') });
+    items.push({ label: 'Check for new chapters', fn: () => act(() => call('CheckUpdates', slug)) });
     items.push({ label: 'Save as CBZ file…', sub: 'One file for comic readers', fn: () => exportCBZ(slug) });
     if (!onPhone()) items.push({ label: 'Show folder', fn: () => call('OpenFolder', slug) });
     items.push('sep');
@@ -185,6 +184,7 @@
       return;
     }
     if (!body.isConnected) return;
+    if (pv.checkUrl) { NA.needVerify(pv.checkUrl, () => openAdd(url)); return; }
     body.dataset.done = '1';
     M.addSteps = null;
     $('.mg-link', dlg).classList.add('is-idle');
@@ -236,67 +236,6 @@
     const go = $('#mgGo', body); if (go) go.focus();
   }
 
-  // ---------------------------------------------------------------- jobs
-  function jobLine(j, live) {
-    if (!j) return '';
-    const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
-    const what = j.kind === 'update' ? 'Checking for new chapters' : (j.message || 'Waiting…');
-    return `<div class="mg-job${live ? ' is-live' : ''}" data-key="mj-${j.id}">
-      <div class="mg-job__head"><a href="${seriesHref(j.slug)}" class="mg-job__t">${esc(j.title)}</a><span class="mg-kind mg-kind--sm">${esc(kindOfSlug(j.slug))}</span>
-        ${live ? `<button type="button" class="btn btn--sm" data-mact="stop" data-id="${j.id}">Stop</button>` : `<button type="button" class="btn btn--ghost btn--sm" data-mact="unqueue" data-id="${j.id}">Remove</button>`}</div>
-      <span class="mg-job__msg">${esc(what)}${j.total ? ` · ${j.done} of ${j.total}` : ''}</span>
-      ${live ? `<div class="bar${j.total ? '' : ' bar--ind'}"><i style="--p:${pct / 100}"></i></div>` : ''}
-    </div>`;
-  }
-  function paintJobs() {
-    if (!ready) return;
-    const a = M.activity;
-    const run = runningJobs(), q = a.queue || [];
-    const busy = !!(run.length || q.length);
-    const pill = $('#mjobsPill');
-    if (pill) {
-      pill.hidden = !busy;
-      document.documentElement.classList.toggle('has-mjobs', busy);
-      if (busy) {
-        // One job: its title and progress. Several: how many, together.
-        let txt, short;
-        if (run.length === 1 && !q.length) {
-          const c = run[0];
-          txt = c.kind === 'update' ? `Checking ${c.title}` : `${c.title}${c.total ? ` · ${c.done}/${c.total}` : ''}`;
-          short = c.total ? `${c.done}/${c.total}` : '1';
-        } else {
-          txt = `${run.length ? `${run.length} downloading` : 'Waiting'}${q.length ? ` · ${q.length} waiting` : ''}`;
-          short = String(run.length + q.length);
-        }
-        NA.morph(pill, `${NA.spinner(14)}<span class="mjobs-pill__t">${esc(txt)}</span><span class="mjobs-pill__s" aria-hidden="true">${esc(short)}</span>`);
-        pill.setAttribute('aria-label', `Manga downloads: ${txt}`);
-      }
-    }
-    const box = $('#mjobs');
-    if (box) {
-      box.hidden = !busy;
-      NA.morph(box, busy ? `${run.map((j) => jobLine(j, true)).join('')}${q.length ? `<p class="mg-job__more muted">${NA.plural(q.length, 'more manga job')} waiting</p>` : ''}` : '');
-    }
-    const sb = $('#mgBusyBtn');
-    if (sb && M.series) {
-      const j = jobFor(M.series.slug);
-      if (j) { const l = $('.mg-busy__t', sb), t = j.total ? `Stop · ${j.done}/${j.total}` : 'Stop'; if (l && l.textContent !== t) l.textContent = t; }
-    }
-    const d = $('#mgJobsDlg');
-    if (d) NA.morph($('.mg-jobs', d), jobsList());
-  }
-  function jobsList() {
-    const run = runningJobs(), q = M.activity.queue || [];
-    if (!run.length && !q.length) return '<p class="muted">Nothing is downloading.</p>';
-    return `${run.map((j) => jobLine(j, true)).join('')}${q.map((j) => jobLine(j, false)).join('')}`;
-  }
-  function openJobs() {
-    const dlg = NA.openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="mgJT" id="mgJobsDlg" style="width:min(560px,100%)">
-      <h2 id="mgJT">Manga downloads</h2><div class="mg-jobs">${jobsList()}</div>
-      <div class="dialog__foot"><button type="button" class="btn btn--ghost" data-mact="stop-all">Stop all</button><button type="button" class="btn btn--primary" data-mact="close">Close</button></div></div>`);
-    return dlg;
-  }
-
   // ---------------------------------------------------------------- series page
   let seriesTimer = null;
   async function renderSeries(main, slug, quiet) {
@@ -336,13 +275,15 @@
     const slug = d.slug;
     const st = seriesStats(d);
     const kind = kindOf(d.type);
-    const busy = busyWith(slug);
+    const busy = !!saving(slug);
     let primary;
     if (st.reading) primary = `<a class="btn btn--lg mg-hero__go" href="${readHref(slug, st.reading.key)}">${NA.icon('panels', 16)} Continue · Ch. ${NA.num(st.reading.number)}</a>`;
     else if (st.firstSaved) primary = `<a class="btn btn--lg mg-hero__go" href="${readHref(slug, st.firstSaved.key)}">${NA.icon('panels', 16)} Start reading</a>`;
     else primary = `<button type="button" class="btn btn--lg mg-hero__go" disabled>${busy ? `${NA.spinner(16)} Saving the first chapter…` : 'Nothing saved yet'}</button>`;
-    const next10 = busy ? [] : st.pending.slice(0, 10).map((c) => c.key);
-    const job = jobFor(slug);
+    const unsaved = st.pending.filter((c) => !c.wanted);
+    const ahead = unsaved.filter((c) => !st.reading || c.number >= st.reading.number);
+    const next10 = (ahead.length ? ahead : unsaved).slice(0, 10).map((c) => c.key);
+    const isChecking = checking(slug);
     const hero = `<div class="mg-hero" style="--tone:${NA.toneOf(d.title)}"><div class="wrap mg-hero__in">
       <a class="mg-back" href="#/">${NA.icon('back', 16)} Library</a>
       <div class="mg-hero__row">
@@ -354,11 +295,10 @@
           ${d.description ? `<p class="mg-hero__desc mg-clamp" id="mgDesc">${esc(d.description)}</p>` : ''}
           <div class="mg-hero__acts">
             ${primary}
-            ${job ? `<button type="button" class="btn btn--lg mg-btn-o" id="mgBusyBtn" data-mact="stop" data-id="${job.id}" aria-label="Stop downloading ${esc(d.title)}">${NA.spinner(15)}<span class="mg-busy__t">${job.total ? `Stop · ${job.done}/${job.total}` : 'Stop'}</span></button>` : ''}
             ${next10.length ? `<button type="button" class="btn btn--lg mg-btn-o" data-mact="dl-next" data-keys="${next10.join(',')}">Download next ${next10.length}</button>` : ''}
-            ${!busy && st.pending.length > 10 ? `<button type="button" class="btn btn--lg mg-btn-o" data-mact="dl-all">All ${NA.num(st.pending.length)} remaining</button>` : ''}
+            ${unsaved.length > 10 ? `<button type="button" class="btn btn--lg mg-btn-o" data-mact="dl-all">All ${NA.num(unsaved.length)} remaining</button>` : ''}
             ${st.failed ? `<button type="button" class="btn btn--lg mg-btn-o" data-mact="retry">Retry ${NA.num(st.failed)} failed</button>` : ''}
-            <button type="button" class="btn btn--lg mg-btn-o" data-mact="check">${NA.icon('refresh', 15)} Check for new</button>
+            <button type="button" class="btn btn--lg mg-btn-o" data-mact="check" ${isChecking ? 'disabled' : ''}>${isChecking ? `${NA.spinner(15)} Checking…` : `${NA.icon('refresh', 15)} Check for new`}</button>
             <button type="button" class="icon-btn mg-btn-o" data-mact="series-menu" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${NA.icon('more', 18, 2.4)}</button>
           </div>
         </div>
@@ -372,7 +312,7 @@
     const tools = `<div class="mg-tools">
       <h2 class="section-h" style="margin:0">Chapters</h2>
       <label class="field mg-find">${NA.icon('search', 15)}<input type="search" id="mgFind" placeholder="Number or title" aria-label="Find a chapter" value="${esc(M.chQuery)}"></label>
-      <div class="seg" role="group" aria-label="Filter chapters">${[['all', 'All'], ['ok', 'Saved'], ['todo', 'Not saved'], ['unread', 'Unread']].concat(st.failed ? [['failed', `Failed · ${st.failed}`]] : []).map(([k, l]) => `<button type="button" data-mfilter="${k}" aria-pressed="${M.chFilter === k}">${l}</button>`).join('')}</div>
+      <div class="seg" role="group" aria-label="Filter chapters">${[['all', 'All'], ['ok', 'Saved'], ['todo', 'Not saved'], ['unread', 'Unread']].concat(st.ch.some((x) => x.new) ? [['new', 'New']] : []).concat(st.failed ? [['failed', `Failed · ${st.failed}`]] : []).map(([k, l]) => `<button type="button" data-mfilter="${k}" aria-pressed="${M.chFilter === k}">${l}</button>`).join('')}</div>
       <div class="seg" role="group" aria-label="Order"><button type="button" data-morder="asc" aria-pressed="${M.chOrder === 'asc'}">Oldest first</button><button type="button" data-morder="desc" aria-pressed="${M.chOrder === 'desc'}">Newest first</button></div>
       <button type="button" class="btn btn--md" data-mact="select" aria-pressed="${!!sel}">${sel ? 'Done' : 'Select'}</button>
     </div>`;
@@ -382,7 +322,9 @@
       <button type="button" class="btn btn--sm" data-mact="sel-free" ${sel.size ? '' : 'disabled'}>Delete saved pages</button>
       <button type="button" class="btn btn--sm btn--primary" data-mact="sel-dl" ${sel.size ? '' : 'disabled'}>Download</button></div>` : '';
     const existing = $('#mgSeries', main);
-    const html = `${hero}<div class="wrap mg-body">${failedNote(st, busy)}${tools}${selBar}<div class="mg-chlist" id="mgList">${chapterRows(d, st)}</div></div>`;
+    const back = d.back && st.ch.find((x) => x.key === d.back.key);
+    const backNote = back ? `<div class="note note--green" data-key="bnote" style="align-items:center;flex-wrap:wrap"><span style="flex:1 1 200px">You jumped here from chapter ${NA.num(back.number)}.</span><button type="button" class="btn btn--sm btn--primary" data-mact="go-back">Back to Ch. ${NA.num(back.number)}</button><button type="button" class="icon-btn icon-btn--sm" data-mact="drop-back" aria-label="Stay here">${NA.icon('x', 15)}</button></div>` : '';
+    const html = `${hero}<div class="wrap mg-body">${backNote}${failedNote(st, busy)}${tools}${selBar}<div class="mg-chlist" id="mgList">${chapterRows(d, st)}</div></div>`;
     if (existing && existing.dataset.slug === d.slug) NA.morph(existing, html);
     else {
       main.innerHTML = `<div id="mgSeries" data-slug="${esc(d.slug)}">${html}</div>`;
@@ -396,31 +338,31 @@
   }
   function chapterRows(d, st) {
     const q = M.chQuery.trim().toLowerCase();
-    const readNum = st.reading ? st.reading.number : 0;
     let list = st.ch.filter((c) => {
       if (M.chFilter === 'ok' && c.state !== 'ok') return false;
       if (M.chFilter === 'todo' && (c.state === 'ok' || c.removed)) return false;
       if (M.chFilter === 'failed' && c.state !== 'failed') return false;
-      if (M.chFilter === 'unread' && c.number <= readNum) return false;
+      if (M.chFilter === 'unread' && c.read) return false;
+      if (M.chFilter === 'new' && !c.new) return false;
       if (q && !(String(c.number) === q || c.title.toLowerCase().includes(q))) return false;
       return true;
     });
     if (M.chOrder === 'desc') list = list.slice().reverse();
     if (!list.length) return '<p class="mg-none">No chapters here.</p>';
     const limit = M.chShowAll || q ? list.length : 150;
-    const job = jobFor(d.slug);
     const sel = M.select;
     const rows = list.slice(0, limit).map((c) => {
       const ok = c.state === 'ok';
       const here = c.key === d.readKey;
-      const nowSaving = job && job.message && job.message.indexOf(c.title + ' — ') === 0;
+      const pg = M.page[`${d.slug}/${c.key}`];
       let state;
-      if (nowSaving) state = `<span class="mg-st mg-st--busy">${NA.spinner(12)} ${esc(job.message.slice(c.title.length + 3))}</span>`;
+      if (pg) state = `<span class="mg-st mg-st--busy">${NA.spinner(12)} ${pg.total ? `page ${pg.done} of ${pg.total}` : 'starting'}</span>`;
       else if (ok) state = `<span class="mg-st">${NA.num(c.pages)} pages · ${sizeOf(c.bytes)}</span>`;
       else if (c.state === 'failed') state = `<span class="mg-st mg-st--bad" title="${esc(c.error)}">${esc(c.error)}</span><button type="button" class="btn btn--sm" data-mact="dl-one" data-key="${c.key}">Retry</button>`;
+      else if (c.wanted) state = '<span class="mg-st">Waiting</span>';
       else state = `<button type="button" class="btn btn--sm btn--ghost" data-mact="dl-one" data-key="${c.key}">Download</button>`;
-      const title = `${esc(c.title)}${here ? `<small class="mg-tag">Reading${d.readPage ? ` · page ${d.readPage + 1}` : ''}</small>` : ''}${c.removed ? '<small class="mg-tag mg-tag--muted">No longer on the site</small>' : ''}`;
-      const cls = `mg-ch${here ? ' is-here' : ''}${readNum && c.number < readNum ? ' is-read' : ''}${sel && sel.has(c.key) ? ' is-sel' : ''}`;
+      const title = `${esc(c.title)}${here ? `<small class="mg-tag">Reading${d.readPage ? ` · page ${d.readPage + 1}` : ''}</small>` : ''}${c.new ? '<small class="mg-tag">New</small>' : ''}${c.read && !here ? '<small class="mg-tag mg-tag--muted">Read</small>' : ''}${c.removed ? '<small class="mg-tag mg-tag--muted">Removed from site · kept</small>' : ''}`;
+      const cls = `mg-ch${here ? ' is-here' : ''}${c.read ? ' is-read' : ''}${sel && sel.has(c.key) ? ' is-sel' : ''}`;
       const check = sel ? `<input type="checkbox" class="mg-ch__check" data-mkey="${c.key}" aria-label="Select ${esc(c.title)}" ${sel.has(c.key) ? 'checked' : ''}>` : '';
       return `<div class="${cls}" data-key="c${c.key}">${check}<span class="mg-ch__n">${c.number}</span>${ok && !sel ? `<a class="mg-ch__t" href="${readHref(d.slug, c.key)}">${title}</a>` : `<span class="mg-ch__t">${title}</span>`}<span class="mg-ch__s">${state}</span></div>`;
     }).join('');
@@ -440,11 +382,16 @@
     if (a === 'dl-next') return act(() => call('DownloadKeys', slug, t.dataset.keys.split(',').map(Number)), 'Downloading the next chapters.');
     if (a === 'dl-all') return act(() => call('Download', slug, 0, 0), 'Downloading every remaining chapter.');
     if (a === 'retry') return act(() => call('RetryFailed', slug), 'Trying the failed chapters again.');
-    if (a === 'check') return act(() => call('CheckUpdates', slug), 'Checking for new chapters…');
+    if (a === 'check') return act(() => call('CheckUpdates', slug));
+    if (a === 'go-back') return act(async () => { const key = await call('GoBack', slug); if (key) location.hash = readHref(slug, key); });
+    if (a === 'drop-back') return act(async () => { await call('DropBack', slug); refreshSeries(); });
     if (a === 'series-menu') {
       return NA.openMenu(t, [
         { label: 'Save as CBZ file…', sub: 'One file for comic readers', fn: () => exportCBZ(slug) },
         onPhone() ? null : { label: 'Show folder', fn: () => call('OpenFolder', slug) },
+        { label: d.keepUp ? 'Keep up to date: on' : 'Keep up to date: off', sub: d.keepUp ? 'New chapters are downloaded when they’re found.' : 'New chapters are only listed.', fn: () => act(async () => { await call('SetKeepUp', slug, !d.keepUp); refreshSeries(); }) },
+        d.chapters.some((x) => x.new) ? { label: 'Clear New labels', fn: () => act(async () => { await call('ClearNew', slug); refreshSeries(); refreshLib(); }) } : null,
+        { label: 'Download everything again…', sub: 'Use if pages look broken.', fn: () => redownload(slug, d.title) },
         { label: `Open on ${d.siteName}`, fn: () => NA.openExternal(d.url) },
         { label: 'Delete saved pages of read chapters…', sub: 'Frees space; they can be downloaded again', fn: () => freeRead() },
         'sep',
@@ -464,13 +411,17 @@
       return act(async () => { const freed = await call('FreeKeys', slug, keys); NA.toast(`Freed ${sizeOf(freed)}.`, { tone: 'ok' }); });
     }
   }
+  async function redownload(slug, title) {
+    const ok = await NA.confirmDialog({ title: 'Download everything again?', body: `Every chapter of ${esc(title)} is downloaded fresh. Each saved one stays until its new copy is complete, or for good if the site’s version looks incomplete.`, ok: 'Download again' });
+    if (ok) act(() => call('Redownload', slug));
+  }
   async function freeRead() {
     const d = M.series;
     const st = seriesStats(d);
-    if (!st.reading) { NA.toast('Nothing read yet, so there’s nothing to free.'); return; }
-    const keys = st.ch.filter((c) => c.state === 'ok' && c.number < st.reading.number).map((c) => c.key);
-    if (!keys.length) { NA.toast('No saved chapters before the one you’re reading.'); return; }
-    const ok = await NA.confirmDialog({ title: `Delete pages of ${NA.plural(keys.length, 'read chapter')}?`, body: `Everything before chapter ${st.reading.number}. They stay listed and can be downloaded again.`, ok: 'Delete pages', danger: true });
+    const read = st.ch.filter((c) => c.state === 'ok' && c.read && !(st.reading && c.key === st.reading.key));
+    const keys = read.map((c) => c.key);
+    if (!keys.length) { NA.toast('No chapters you’ve read are saved.'); return; }
+    const ok = await NA.confirmDialog({ title: `Delete pages of ${NA.plural(keys.length, 'read chapter')}?`, body: `Frees about ${sizeOf(read.reduce((a, c) => a + (c.bytes || 0), 0))}. They stay listed, marked read, and are only downloaded again if you ask.`, ok: 'Delete pages', danger: true });
     if (!ok) return;
     act(async () => { const freed = await call('FreeKeys', d.slug, keys); NA.toast(`Freed ${sizeOf(freed)}.`, { tone: 'ok' }); });
   }
@@ -490,7 +441,10 @@
     if (r0.name !== 'read' || r0.slug !== slug || r0.key !== key) return;
     const R = M.reader = { slug, key, v, mode: v.readMode, page: Math.min(v.readPage || 0, Math.max(0, v.pages.length - 1)), cleanup: [], waitNext: 0 };
     call('SetReading', slug, key, R.page).catch(() => {});
-    const save = debounce((p) => call('SetReading', slug, key, p).catch(() => {}), 600);
+    const save = debounce((p) => { if (M.reader === R) call('SetReading', slug, key, p).catch(() => {}); }, 600);
+    // Read once its last page has been reached.
+    let marked = false;
+    const seenPage = (p) => { if (!marked && v.pages.length && p >= v.pages.length - 1) { marked = true; call('MarkRead', slug, [key], true).catch(() => {}); } };
     R.save = save;
     main.innerHTML = `<div class="mg-reader" id="mgR" style="--strip-w:${stripW()}px" tabindex="-1">
       <div class="mg-rbar mg-rbar--top">
@@ -557,7 +511,7 @@
         // to the saved page is exact.
         if (R.page > 0 && imgs[R.page]) requestAnimationFrame(() => imgs[R.page].parentElement.scrollIntoView({ block: 'start' }));
         io = new IntersectionObserver((ents) => {
-          for (const en of ents) if (en.isIntersecting) { R.page = +en.target.dataset.i; setCount(); save(R.page); }
+          for (const en of ents) if (en.isIntersecting) { R.page = +en.target.dataset.i; setCount(); save(R.page); seenPage(R.page); }
         }, { root: sc, rootMargin: '-45% 0px -54% 0px' });
         imgs.forEach((im) => io.observe(im));
         let lastY = 0;
@@ -589,6 +543,7 @@
       const step = R.mode === 'spread' ? 2 : 1;
       for (let i = 1; i <= 2 * step; i++) if (v.pages[R.page + i]) { const im = new Image(); im.src = v.pages[R.page + i]; }
       if (!atEnd) { setCount(); save(R.page); }
+      seenPage(R.mode === 'spread' ? R.page + 1 : R.page);
     }
     function turn(d) {
       if (R.mode === 'strip') return;
@@ -623,12 +578,12 @@
         t.disabled = true; t.innerHTML = `${NA.spinner(14, '#fff')} Downloading…`;
         R.waitNext = v.nextKey;
         const bar = $('#mgEndBar'); if (bar) bar.hidden = false;
-        act(() => call('DownloadKeys', slug, [v.nextKey]));
+        openNow(slug, v.nextKey);
       } else if (a === 'r-getthis') {
         t.disabled = true; t.innerHTML = `${NA.spinner(14, '#fff')} Downloading…`;
         R.waitThis = true;
-        act(() => call('DownloadKeys', slug, [key]));
-      } else if (a === 'r-check') act(() => call('CheckUpdates', slug), 'Checking for new chapters…');
+        openNow(slug, key);
+      } else if (a === 'r-check') act(() => call('CheckUpdates', slug));
     });
     function setMode(m) {
       if (R.mode === m) return;
@@ -705,6 +660,16 @@
     R.cleanup.push(() => { if (io) io.disconnect(); });
     root.focus({ preventScroll: true });
   }
+  // Downloads one chapter now, to read it.
+  async function openNow(slug, key, mobile) {
+    try {
+      const r = await call('OpenChapter', slug, key, !!mobile);
+      if (r !== 'mobile') return;
+      const ok = await NA.confirmDialog({ title: 'Use mobile data for this chapter?', body: '“Only on Wi-Fi” is on, and you’re not on Wi-Fi. Only this chapter is downloaded.', ok: 'Use mobile data' });
+      if (ok) { openNow(slug, key, true); return; }
+      if (M.reader) { M.reader.waitNext = 0; M.reader.waitThis = false; renderReader($('#main'), M.reader.slug, M.reader.key); }
+    } catch (e) { NA.toast(e.message, { tone: 'bad' }); }
+  }
   function leaveReader() {
     const R = M.reader;
     if (!R) return;
@@ -713,14 +678,11 @@
     call('SetReading', R.slug, R.key, Math.min(R.page, Math.max(0, R.v.pages.length - 1))).catch(() => {});
   }
   // Live updates for the chapter hand-off at the end of a chapter.
-  function readerProgress(j) {
+  function readerProgress(pg) {
     const R = M.reader;
-    if (!R || !R.waitNext || j.slug !== R.slug) return;
-    const next = (R.v && R.v.nextKey) || 0;
-    if (!next) return;
-    const m = /— page (\d+) of (\d+)/.exec(j.message || '');
+    if (!R || !R.waitNext || pg.slug !== R.slug || pg.key !== R.waitNext) return;
     const msg = $('#mgEndMsg'), bar = $('#mgEndBar');
-    if (m && msg) { msg.textContent = `Downloading · page ${m[1]} of ${m[2]}`; if (bar) { bar.hidden = false; $('i', bar).style.setProperty('--p', (+m[1] / +m[2]).toFixed(3)); } }
+    if (msg && pg.total) { msg.textContent = `Downloading · page ${pg.done} of ${pg.total}`; if (bar) { bar.hidden = false; $('i', bar).style.setProperty('--p', (pg.done / pg.total).toFixed(3)); } }
   }
   function readerSaved(ev) {
     const R = M.reader;
@@ -827,8 +789,8 @@
       ${row('Reading mode', 'How chapters open. A long strip scrolls up and down; pages turn with a swipe. You can change it per series in the reader.', sel('readMode', [['strip', 'Long strip (scroll)'], ['rtl', 'Pages, right to left'], ['ltr', 'Pages, left to right'], ['spread', 'Two pages']], 'Manga reading mode'))}
       ${row('Chapters at once', 'More is faster but busier for the site.', sel('chapterWorkers', [[1, '1'], [2, '2'], [3, '3'], [4, '4']], 'Chapters at once'))}
       ${row('Pages at once per chapter', 'Pages of one chapter download in parallel.', sel('pageWorkers', [[2, '2'], [4, '4'], [6, '6'], [8, '8']], 'Pages at once'))}
-      ${row('Download new chapters automatically', 'When a check finds new chapters of a series you’re downloading, save them too.', sw('autoDownloadNew', 'Download new chapters automatically'))}
-      ${row('Check manga for new chapters when the app opens', 'Looks at every series a few seconds after start. “Get new chapters” on the library does this any time.', sw('checkOnOpen', 'Check manga on open'))}
+      ${row('Keep new series up to date', 'Downloads new chapters when they’re found. You can change it for each series.', sw('autoDownloadNew', 'Keep new series up to date'))}
+      ${row('Check manga for new chapters when the app opens', 'At most every 12 hours. Completed series are left alone.', sw('checkOnOpen', 'Check manga on open'))}
       ${row(`${sizeOf(M.lib.reduce((a, it) => a + (it.bytes || 0), 0))} used by manga`, `${NA.plural(M.lib.length, 'series', 'series')} · ${NA.plural(M.lib.reduce((a, it) => a + (it.downloaded || 0), 0), 'chapter')} saved. To free space, open a series and choose “Delete saved pages of read chapters”.`, '')}
       ${desktop ? row('Manga library folder', esc(M.libFolder || 'In your AppData folder, beside the novels'), `<button type="button" class="btn btn--md" data-mact="open-mlib">Open folder</button>`) : ''}
     </div></section>`;
@@ -860,35 +822,30 @@
     if (r.name === 'library') NA.renderShelf();
   }, 400);
   const shelfBadges = debounce(() => { if (NA.route().name === 'library') NA.renderShelf(); }, 250);
+  const refreshRows = debounce(() => {
+    const list = $('#mgList');
+    if (list && M.series && NA.route().name === 'manga') NA.morph(list, chapterRows(M.series, seriesStats(M.series)));
+  }, 120);
+  // app.js says the job list changed.
+  let seriesJobs = '';
+  function jobsChanged() {
+    if (!ready) return;
+    shelfBadges();
+    if (!M.seriesSlug || NA.route().name !== 'manga') return;
+    // Redraw the open series page only when its own jobs start or end.
+    const now = jobsOf(M.seriesSlug).map((j) => `${j.id}${j.state}`).join();
+    if (now !== seriesJobs) { seriesJobs = now; refreshSeries(); }
+  }
 
   function wireEvents() {
-    NA.on('manga:queue', (a) => {
-      const before = runningJobs().map((j) => j.slug);
-      const seriesWasBusy = !!(M.seriesSlug && busyWith(M.seriesSlug));
-      M.activity = { current: a.current || null, running: a.running || (a.current ? [a.current] : []), queue: a.queue || [] };
-      paintJobs();
-      shelfBadges();
-      // A series that stopped downloading: its card changes.
-      const now = new Set(runningJobs().map((j) => j.slug));
-      if (before.some((slug) => !now.has(slug))) refreshLib();
-      // Redraw the open series page only when its own download starts or ends.
-      if (M.seriesSlug && NA.route().name === 'manga' && busyWith(M.seriesSlug) !== seriesWasBusy) refreshSeries();
+    NA.on('manga:page', (pg) => {
+      M.page[`${pg.slug}/${pg.key}`] = pg;
+      readerProgress(pg);
+      if (pg.slug === M.seriesSlug) refreshRows();
     });
-    NA.on('manga:progress', (j) => {
-      const run = M.activity.running || [];
-      const i = run.findIndex((x) => x.id === j.id);
-      if (i >= 0) run[i] = j;
-      if (M.activity.current && M.activity.current.id === j.id) M.activity.current = j;
-      paintJobs();
-      readerProgress(j);
-      shelfBadges();
-      const r = NA.route();
-      if (r.name === 'manga' && r.slug === j.slug && M.series) {
-        const list = $('#mgList');
-        if (list) NA.morph(list, chapterRows(M.series, seriesStats(M.series)));
-      }
-    });
+    NA.on('manga:chapter', (ev) => { M.page[`${ev.slug}/${ev.key}`] = { done: 0, total: 0 }; if (ev.slug === M.seriesSlug) refreshRows(); });
     NA.on('manga:library', (ev) => {
+      if (ev && ev.chapter) delete M.page[`${ev.slug}/${ev.chapter}`];
       readerSaved(ev);
       refreshLib();
       if (ev && ev.slug === M.seriesSlug) refreshSeries();
@@ -899,25 +856,24 @@
         if (M.addSteps[M.addSteps.length - 1] !== m) { M.addSteps.push(m); if (M.paintSteps) M.paintSteps(); }
       }
     });
-    NA.on('manga:challenge', (ev) => {
-      NA.notify('A site needs you', 'Tick the check in the site window to keep downloading manga.');
-      NA.toast(ev.message || 'A site wants you to confirm you’re human.', { tone: 'warn', timeout: 15000, action: { label: 'Open site window', fn: () => NA.openSiteWindow('') } });
-    });
-    NA.on('manga:newChapters', (ev) => {
-      NA.toast(`${ev.title}: ${NA.plural(ev.count, 'new chapter')}`, { tone: 'ok', action: { label: 'Open', fn: () => { location.hash = seriesHref(ev.slug); } } });
-    });
-    NA.on('manga:done', (ev) => {
-      const j = ev.job || {};
+    NA.on('manga:checked', (d) => {
       refreshLib();
-      if (j.auto && !ev.error) return;
-      if (j.kind === 'update' && !ev.error && /No new/.test(ev.message)) { NA.toast(`${j.title} is up to date`, { timeout: 2500 }); return; }
-      if (ev.error) { NA.toast(`${j.title}: ${ev.message}`, { tone: 'bad', timeout: 10000 }); return; }
-      if (j.kind === 'download' && j.done) {
-        NA.chime();
-        NA.notify(`${j.title} is ready`, ev.message);
-        const r = NA.route();
-        if (!(r.name === 'manga' && r.slug === j.slug) && !(r.name === 'read')) NA.toast(`${j.title}: ${ev.message}`, { tone: 'ok', action: { label: 'Open', fn: () => { location.hash = seriesHref(j.slug); } } });
-      }
+      if (NA.batchChecked(d)) return;
+      const open = { label: 'Open', fn: () => { location.hash = seriesHref(d.slug); } };
+      const n = (d.new || []).length;
+      if (d.error) NA.toast(`${d.title}: ${d.error} Your saved chapters are fine.`, { tone: 'bad', timeout: 10000, action: { label: 'Try again', fn: () => act(() => call('CheckUpdates', d.slug)) } });
+      else if (!n) NA.toast(`${d.title} is up to date.`);
+      else NA.toast(`${d.title}: ${NA.plural(n, 'new chapter')}`, { tone: 'ok', timeout: 10000, action: d.keepUp ? open : { label: 'Download', fn: () => act(() => call('Download', d.slug, d.new[0], d.new[n - 1])) } });
+    });
+    NA.on('manga:downloaded', (d) => {
+      const x = d.result || {};
+      refreshLib();
+      if (!x.saved) return;
+      const what = x.found ? NA.plural(x.saved, 'new chapter') : `${NA.plural(x.saved, 'chapter')} saved`;
+      NA.chime();
+      NA.notify(`${d.title}: ${what}`, 'Ready to read offline.');
+      const r = NA.route();
+      if (!(r.name === 'manga' && r.slug === d.slug) && r.name !== 'read' && r.name !== 'library') NA.toast(`${d.title}: ${what}`, { tone: 'ok', action: { label: 'Open', fn: () => { location.hash = seriesHref(d.slug); } } });
     });
   }
 
@@ -928,9 +884,6 @@
       const a = t.dataset.mact;
       if (a === 'close') { e.preventDefault(); NA.closeOverlay(); if (t.getAttribute('href')) location.hash = t.getAttribute('href'); return; }
       if (a === 'card-menu') { e.preventDefault(); seriesMenu(t, t.dataset.slug); return; }
-      if (a === 'stop') { (t.dataset.id ? call('CancelJob', +t.dataset.id) : call('CancelCurrent')).catch(() => {}); return; }
-      if (a === 'stop-all') { call('CancelAll').catch(() => {}); return; }
-      if (a === 'unqueue') { call('RemoveQueued', +t.dataset.id).catch(() => {}); return; }
       if (a === 'try') { NA.addLink(t.dataset.url); return; }
       if (a === 'home') { NA.openExternal(t.dataset.url); return; }
       if (a === 'window') { NA.openSiteWindow(t.dataset.url); return; }
@@ -952,7 +905,6 @@
   document.addEventListener('input', debounce((e) => {
     if (e.target.id === 'mgFind') { M.chQuery = e.target.value; const list = $('#mgList'); if (list && M.series) NA.morph(list, chapterRows(M.series, seriesStats(M.series))); }
   }, 120));
-  document.addEventListener('click', (e) => { if (e.target.closest('#mjobsPill')) openJobs(); });
 
   window.Manga = {
     init(na) { NA = na; boot(); },
@@ -962,7 +914,8 @@
     recognises: async (url) => { if (!ready) return false; try { return !!(await mg().Recognises(url)); } catch (e) { return false; } },
     openAdd,
     checkAll: async (auto) => { if (!ready) return 0; try { return (await mg().CheckAll(!!auto)) || 0; } catch (e) { return 0; } },
-    paintJobs,
+    jobsChanged,
+    retry: (slug) => act(() => call('RetryFailed', slug)),
     renderSites,
     renderSeries: (main, slug) => renderSeries(main, slug, false),
     renderReader,

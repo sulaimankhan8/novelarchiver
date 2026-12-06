@@ -227,7 +227,7 @@ func (t *trickler) setState(s string, resume time.Time) {
 
 // nextTrickle picks what to translate next: the front of the line first,
 // then every other foreign novel. Novels a download is working on are
-// skipped (the download saves its own copy of the book).
+// skipped (it translates its first few chapters itself).
 func (a *Service) nextTrickle() (trickleItem, *library.Book, bool) {
 	t := a.tr
 	rebuilt := false
@@ -317,11 +317,7 @@ func (a *Service) buildScan() []trickleItem {
 }
 
 // busyWith reports whether the running job is working on slug.
-func (a *Service) busyWith(slug string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.cur != nil && a.cur.Slug == slug
-}
+func (a *Service) busyWith(slug string) bool { return a.jobs.Busy(Novel, slug) }
 
 // translateStatus describes the background translator for one novel.
 func (a *Service) translateStatus(slug string) *TranslateStatus {

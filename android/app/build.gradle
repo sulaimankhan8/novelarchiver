@@ -24,8 +24,8 @@ android {
         applicationId "com.novelarchiver.app"
         minSdk 24
         targetSdk 35
-        versionCode 14
-        versionName "3.2.1"
+        versionCode 22
+        versionName "3.3.1"
     }
 
     signingConfigs {
@@ -50,6 +50,13 @@ android {
                 // Test build: shrunk exactly like a real release, signed with
                 // the debug key.
                 signingConfig signingConfigs.debug
+            }
+            if (project.hasProperty('releaseTest')) {
+                // build_apk.ps1 -ReleaseTest: the shrunk release as a separate
+                // app, so it can be tested beside the real one.
+                applicationIdSuffix ".rtest"
+                versionNameSuffix "-rtest"
+                resValue "bool", "webview_inspectable", "true"
             }
             if (project.hasProperty('inspectable')) {
                 // Developer testing only: chrome://inspect for the WebViews.
@@ -80,6 +87,11 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.webkit:webkit:1.12.1'
+    // Listen mode: playback with the screen off, media notification and controls
+    implementation 'androidx.media3:media3-exoplayer:1.11.1'
+    implementation 'androidx.media3:media3-session:1.11.1'
+    // Listen mode: prepare chapters while the phone charges (PrepareWorker)
+    implementation 'androidx.work:work-runtime:2.12.0'
     // Go core (gomobile bind ./mobile), built by build_apk.ps1
     implementation fileTree(dir: 'libs', include: ['*.aar'])
 }

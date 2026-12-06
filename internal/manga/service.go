@@ -15,10 +15,9 @@ import (
 
 	"novelarchiver/internal/browser"
 	"novelarchiver/internal/fetch"
+	"novelarchiver/internal/jobs"
+	"novelarchiver/internal/library"
 )
-
-// ChallengeMessage is shown when a site asks for a human check.
-const ChallengeMessage = "This site wants you to confirm you're human. Tick the box in the site window that just opened; downloading continues by itself."
 
 // SiteWindow is the site browser a host app can share.
 type SiteWindow = siteBrowser
@@ -37,11 +36,14 @@ type ServiceOptions struct {
 	// closes a shared window.
 	Browser  SiteWindow
 	OnStatus func(string)
-	// Emit receives events for the UI: "progress", "library", "done",
-	// "status", "challenge".
+	// Emit receives events for the UI: "library", "chapter", "page",
+	// "checked", "downloaded", "status" (and "jobs" without Jobs).
 	Emit func(event string, data any)
-	// MayDownload, when set, is asked before each chapter; false pauses the
-	// job until it turns true (Android: "Only on Wi-Fi" on mobile data).
+	// Jobs is the job list shared with the rest of the app. Without one,
+	// the service makes its own.
+	Jobs *jobs.List
+	// MayDownload is for the service's own job list: false holds downloads
+	// until it turns true.
 	MayDownload func() bool
 }
 
@@ -49,14 +51,14 @@ type ServiceOptions struct {
 type Settings struct {
 	ChapterWorkers  int    `json:"chapterWorkers"`  // chapters downloaded at once
 	PageWorkers     int    `json:"pageWorkers"`     // pages per chapter at once
-	AutoDownloadNew bool   `json:"autoDownloadNew"` // updates also download new chapters
+	AutoDownloadNew bool   `json:"autoDownloadNew"` // Keep up to date starts on for new series
 	CheckOnOpen     bool   `json:"checkOnOpen"`     // check for new chapters at start
-	ReadMode        string `json:"readMode"`        // auto, strip, rtl, ltr
+	ReadMode        string `json:"readMode"`        // strip, rtl, ltr, spread
 	Notify          bool   `json:"notify"`
 }
 
 func defaultSettings() Settings {
-	return Settings{ChapterWorkers: 2, PageWorkers: 4, AutoDownloadNew: true, ReadMode: "strip", Notify: true}
+	return Settings{ChapterWorkers: 2, PageWorkers: 4, AutoDownloadNew: true, CheckOnOpen: true, ReadMode: "strip", Notify: true}
 }
 
 // Service is the whole app minus the window: library, queue, engine.
@@ -68,13 +70,10 @@ type Service struct {
 
 	mu         sync.Mutex
 	settings   Settings
-	queue      []*Job
-	running    []*Job                     // jobs downloading now, oldest first
-	cancels    map[int]context.CancelFunc // by job id
-	siteIDs    map[string]string          // series slug -> site id (for canStart)
-	nextID     int
-	wake       chan struct{}
-	stopped    chan struct{}
+	jobs       *jobs.List
+	ownJobs    bool
+	claimMu    sync.Mutex
+	claims     map[claimKey]chan struct{} // chapters being downloaded now
 	ctx        context.Context
 	stop       context.CancelFunc
 	discovered map[string]cached
@@ -86,36 +85,6 @@ type cached struct {
 	s  *Series
 	at time.Time
 }
-
-// Job is one queued task.
-type Job struct {
-	ID      int       `json:"id"`
-	Kind    string    `json:"kind"` // download, update
-	Slug    string    `json:"slug"`
-	Title   string    `json:"title"`
-	From    int       `json:"from,omitempty"`
-	To      int       `json:"to,omitempty"`
-	Keys    []int     `json:"keys,omitempty"` // only these chapters (new ones from an update)
-	Auto    bool      `json:"auto,omitempty"`
-	Message string    `json:"message"`
-	Done    int       `json:"done"`
-	Total   int       `json:"total"`
-	Failed  int       `json:"failed"`
-	Started time.Time `json:"started,omitzero"`
-}
-
-// Activity is the queue as the UI shows it.
-type Activity struct {
-	// Current is the oldest running job (nil when idle). Running lists
-	// every job downloading now: different series run side by side, at
-	// most one per site.
-	Current *Job  `json:"current"`
-	Running []Job `json:"running"`
-	Queue   []Job `json:"queue"`
-}
-
-// maxParallel is how many series download at the same time.
-const maxParallel = 3
 
 // NewService opens the library and starts the download worker.
 func NewService(root string, o ServiceOptions) (*Service, error) {
@@ -134,7 +103,6 @@ func NewService(root string, o ServiceOptions) (*Service, error) {
 			HTTP:   NewClient(2, 450*time.Millisecond),
 			Images: NewClient(6, 120*time.Millisecond),
 		},
-		wake: make(chan struct{}, 1), stopped: make(chan struct{}),
 		discovered: map[string]cached{},
 	}
 	s.loadSettings()
@@ -146,16 +114,14 @@ func NewService(root string, o ServiceOptions) (*Service, error) {
 			DataPath: filepath.Join(filepath.Dir(st.Root), "SiteBrowser"),
 			Title:    "InkShelfs — site browser (leave open while downloading)",
 			OnStatus: func(m string) { s.status(m) },
-			OnChallenge: func(host string) {
-				s.emit("challenge", map[string]any{"host": host, "message": ChallengeMessage})
-			},
 		}); err == nil && win != nil {
 			s.win = win
 			s.eng.Browser = win
 		}
 	}
 	s.ctx, s.stop = context.WithCancel(context.Background())
-	go s.worker()
+	s.migrate()
+	s.startJobs()
 	return s, nil
 }
 
@@ -186,11 +152,9 @@ func (s *Service) status(m string) {
 
 // Shutdown cancels work and closes the site browser.
 func (s *Service) Shutdown() {
-	s.CancelAll()
 	s.stop()
-	select {
-	case <-s.stopped:
-	case <-time.After(5 * time.Second):
+	if s.ownJobs {
+		s.jobs.Stop()
 	}
 	if s.win != nil && !s.sharedWin {
 		s.win.Close()
@@ -204,8 +168,14 @@ func (s *Service) settingsPath() string {
 }
 
 func (s *Service) loadSettings() {
-	if data, err := os.ReadFile(s.settingsPath()); err == nil {
-		st := defaultSettings()
+	data, err := os.ReadFile(s.settingsPath())
+	// Checking when the app opens is on for new installs only (see the
+	// novel settings).
+	if books, _ := s.store.List(); err == nil || len(books) > 0 {
+		s.settings.CheckOnOpen = false
+	}
+	if err == nil {
+		st := s.settings
 		if json.Unmarshal(data, &st) == nil {
 			s.settings = normSettings(st)
 		}
@@ -235,7 +205,7 @@ func (s *Service) GetSettings() Settings {
 func (s *Service) SaveSettings(st Settings) (Settings, error) {
 	st = normSettings(st)
 	data, _ := json.MarshalIndent(st, "", "  ")
-	if err := os.WriteFile(s.settingsPath(), data, 0o644); err != nil {
+	if err := library.ReplaceFile(s.settingsPath(), data); err != nil {
 		return s.GetSettings(), err
 	}
 	s.mu.Lock()
@@ -298,11 +268,18 @@ type SeriesPreview struct {
 	*Series
 	ExistingSlug string `json:"existingSlug,omitempty"`
 	Downloaded   int    `json:"downloaded"`
+	// CheckURL is set, and nothing else, when the site wants the person to
+	// verify first.
+	CheckURL string `json:"checkUrl,omitempty"`
 }
 
 // Preview discovers a link for the add dialog.
 func (s *Service) Preview(link string) (*SeriesPreview, error) {
 	ser, err := s.Discover(link)
+	var check *fetch.CheckError
+	if errors.As(err, &check) {
+		return &SeriesPreview{CheckURL: check.URL}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +328,9 @@ func (s *Service) AddByURL(link string, from, to int) (string, error) {
 	return s.AddSeries(ser, from, to)
 }
 
-// AddSeries stores a discovered series and queues a download.
+// AddSeries stores a discovered series and queues a download of chapters
+// from..to, as numbered in its list. New chapters are downloaded from then
+// on too, unless the list's last ones were left out.
 func (s *Service) AddSeries(ser *Series, from, to int) (string, error) {
 	s.bookMu.Lock()
 	slug := s.store.FindByURL(ser.URL)
@@ -364,15 +343,25 @@ func (s *Service) AddSeries(ser *Series, from, to int) (string, error) {
 		}
 	} else {
 		slug = s.store.NewSlug(ser.Title)
-		b = &Book{Slug: slug, AddedAt: time.Now(), NextKey: 1}
+		b = &Book{Slug: slug, AddedAt: time.Now(), NextKey: 1, Schema: Schema, Title: ser.Title, SiteName: ser.SiteName}
+		b.KeepUp = s.GetSettings().AutoDownloadNew && (to <= 0 || to >= len(ser.Chapters))
+	}
+	if _, err := mergeChecked(b, ser); err != nil {
+		s.bookMu.Unlock()
+		return "", err
 	}
 	b.SiteID, b.SiteName, b.Type, b.URL = ser.SiteID, ser.SiteName, ser.Type, ser.URL
-	b.Title, b.Author, b.Description, b.Status = ser.Title, ser.Author, ser.Description, ser.Status
-	if ser.Cover != "" {
-		b.CoverURL = ser.Cover
+	ask := map[string]bool{}
+	for i, r := range ser.Chapters {
+		if i+1 >= from && (to <= 0 || i+1 <= to) {
+			ask[chKey(r.URL, r.ID)] = true
+		}
 	}
-	b.Vars = ser.Vars
-	mergeChapters(b, ser.Chapters)
+	for i := range b.Chapters {
+		if c := &b.Chapters[i]; c.State != StateOK && ask[chKey(c.URL, c.ID)] {
+			c.Wanted = true
+		}
+	}
 	b.CheckedAt = time.Now()
 	err := s.store.Save(b)
 	s.bookMu.Unlock()
@@ -380,12 +369,15 @@ func (s *Service) AddSeries(ser *Series, from, to int) (string, error) {
 		return "", err
 	}
 	s.emit("library", map[string]any{"slug": slug})
-	s.enqueue(&Job{Kind: "download", Slug: slug, Title: b.Title, From: from, To: to})
+	if b.WantedCount() > 0 {
+		s.addDownload(b, downloadArgs{}, true)
+	}
 	return slug, nil
 }
 
-// mergeChapters folds a fresh chapter list into a book, keeping saved
-// chapters (by link) and their folders. Returns the keys of new chapters.
+// mergeChapters folds a fresh chapter list into a book, keeping everything
+// about known chapters (by link) and their folders. Saved chapters the site
+// no longer lists stay where they were. Returns the keys of new chapters.
 func mergeChapters(b *Book, refs []ChapterRef) []int {
 	byKey := map[string]*Chapter{}
 	for i := range b.Chapters {
@@ -398,8 +390,24 @@ func mergeChapters(b *Book, refs []ChapterRef) []int {
 			b.NextKey = max(b.NextKey, c.Key+1)
 		}
 	}
+	listed := map[string]bool{}
+	for _, r := range refs {
+		listed[chKey(r.URL, r.ID)] = true
+	}
+	// gone are saved chapters that aren't listed, by the listed one they
+	// come after.
+	gone := map[string][]Chapter{}
+	after := ""
+	for _, c := range b.Chapters {
+		if k := chKey(c.URL, c.ID); listed[k] {
+			after = k
+		} else if c.State == StateOK {
+			c.Removed, c.Wanted = true, false
+			gone[after] = append(gone[after], c)
+		}
+	}
 	used := map[string]bool{}
-	var out []Chapter
+	out := append([]Chapter{}, gone[""]...)
 	var added []int
 	for _, r := range refs {
 		k := chKey(r.URL, r.ID)
@@ -410,18 +418,12 @@ func mergeChapters(b *Book, refs []ChapterRef) []int {
 		if old := byKey[k]; old != nil {
 			c := *old
 			c.Title, c.URL, c.ID, c.Removed = r.Title, r.URL, r.ID, false
-			out = append(out, c)
+			out = append(append(out, c), gone[k]...)
 			continue
 		}
 		out = append(out, Chapter{Key: b.NextKey, Title: r.Title, URL: r.URL, ID: r.ID})
 		added = append(added, b.NextKey)
 		b.NextKey++
-	}
-	for _, c := range b.Chapters {
-		if !used[chKey(c.URL, c.ID)] && c.State == StateOK {
-			c.Removed = true
-			out = append(out, c)
-		}
 	}
 	for i := range out {
 		out[i].Number = i + 1
@@ -441,382 +443,6 @@ func chKey(u, id string) string {
 	return strings.TrimPrefix(p.Host, "www.") + strings.TrimRight(p.Path, "/") + "?" + p.RawQuery
 }
 
-// ---- queue ----
-
-func (s *Service) enqueue(j *Job) {
-	s.mu.Lock()
-	// Merge with a queued job for the same series instead of stacking.
-	for _, q := range s.queue {
-		if q.Slug == j.Slug && q.Kind == j.Kind {
-			if j.Kind == "download" {
-				if len(q.Keys) > 0 && len(j.Keys) > 0 {
-					q.Keys = append(q.Keys, j.Keys...)
-				} else if q.From != j.From || q.To != j.To || len(q.Keys) != len(j.Keys) {
-					q.From, q.To, q.Keys = 0, 0, nil
-				}
-			}
-			s.mu.Unlock()
-			s.emitQueue()
-			return
-		}
-	}
-	s.nextID++
-	j.ID = s.nextID
-	j.Message = "Waiting…"
-	s.queue = append(s.queue, j)
-	s.mu.Unlock()
-	s.emitQueue()
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (s *Service) emitQueue() { s.emit("queue", s.Activity()) }
-
-// Activity returns the running job and the queue.
-func (s *Service) Activity() Activity {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	a := Activity{Queue: []Job{}, Running: []Job{}}
-	for _, j := range s.running {
-		a.Running = append(a.Running, *j)
-	}
-	if len(a.Running) > 0 {
-		c := a.Running[0]
-		a.Current = &c
-	}
-	for _, j := range s.queue {
-		a.Queue = append(a.Queue, *j)
-	}
-	return a
-}
-
-// RemoveQueued drops a waiting job.
-func (s *Service) RemoveQueued(id int) {
-	s.mu.Lock()
-	for i, j := range s.queue {
-		if j.ID == id {
-			s.queue = append(s.queue[:i], s.queue[i+1:]...)
-			break
-		}
-	}
-	s.mu.Unlock()
-	s.emitQueue()
-}
-
-// CancelCurrent stops every running job (saved chapters stay).
-func (s *Service) CancelCurrent() {
-	s.mu.Lock()
-	for _, c := range s.cancels {
-		c()
-	}
-	s.mu.Unlock()
-}
-
-// CancelJob stops one running job, or drops it if it's still waiting.
-func (s *Service) CancelJob(id int) {
-	s.mu.Lock()
-	if c, ok := s.cancels[id]; ok {
-		c()
-		s.mu.Unlock()
-		return
-	}
-	s.mu.Unlock()
-	s.RemoveQueued(id)
-}
-
-// CancelAll empties the queue and stops the running job.
-func (s *Service) CancelAll() {
-	s.mu.Lock()
-	s.queue = nil
-	for _, c := range s.cancels {
-		c()
-	}
-	s.mu.Unlock()
-	s.emitQueue()
-}
-
-// worker starts queued jobs: up to maxParallel at once, never two for the
-// same series or the same site (so each site sees one job's traffic, as
-// before, and sites read through the one site window never collide).
-func (s *Service) worker() {
-	defer close(s.stopped)
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	for {
-		s.mu.Lock()
-		started := false
-		if len(s.running) < maxParallel {
-			for i, j := range s.queue {
-				if !s.canStart(j) {
-					continue
-				}
-				s.queue = append(s.queue[:i:i], s.queue[i+1:]...)
-				ctx, cancel := context.WithCancel(s.ctx)
-				if s.cancels == nil {
-					s.cancels = map[int]context.CancelFunc{}
-				}
-				s.running = append(s.running, j)
-				s.cancels[j.ID] = cancel
-				j.Started = time.Now()
-				started = true
-				wg.Add(1)
-				go func(j *Job) {
-					defer wg.Done()
-					s.run(ctx, j)
-					cancel()
-					s.mu.Lock()
-					for k, r := range s.running {
-						if r == j {
-							s.running = append(s.running[:k:k], s.running[k+1:]...)
-							break
-						}
-					}
-					delete(s.cancels, j.ID)
-					s.mu.Unlock()
-					s.emitQueue()
-					select {
-					case s.wake <- struct{}{}:
-					default:
-					}
-				}(j)
-				break
-			}
-		}
-		s.mu.Unlock()
-		if started {
-			s.emitQueue()
-			continue
-		}
-		select {
-		case <-s.wake:
-		case <-s.ctx.Done():
-			return
-		}
-	}
-}
-
-// canStart: j's series and site aren't busy. Call with s.mu held.
-func (s *Service) canStart(j *Job) bool {
-	site := s.siteOf(j.Slug)
-	for _, r := range s.running {
-		if r.Slug == j.Slug || (site != "" && s.siteOf(r.Slug) == site) {
-			return false
-		}
-	}
-	return true
-}
-
-// siteOf is the site id a series downloads from ("" if unknown).
-func (s *Service) siteOf(slug string) string {
-	if s.siteIDs == nil {
-		s.siteIDs = map[string]string{}
-	}
-	if id, ok := s.siteIDs[slug]; ok {
-		return id
-	}
-	b, err := s.store.Load(slug)
-	if err != nil {
-		return ""
-	}
-	s.siteIDs[slug] = b.SiteID
-	return b.SiteID
-}
-
-func (s *Service) setJob(j *Job, f func(*Job)) {
-	s.mu.Lock()
-	f(j)
-	snap := *j
-	s.mu.Unlock()
-	s.emit("progress", snap)
-}
-
-func (s *Service) run(ctx context.Context, j *Job) {
-	var err error
-	switch j.Kind {
-	case "update":
-		err = s.runUpdate(ctx, j)
-	default:
-		err = s.runDownload(ctx, j)
-	}
-	msg := ""
-	switch {
-	case errors.Is(err, context.Canceled):
-		msg = "Stopped. Chapters already saved are kept."
-	case err != nil:
-		msg = friendly(err).Error()
-	default:
-		msg = j.Message
-	}
-	s.setJob(j, func(j *Job) { j.Message = msg })
-	s.emit("done", map[string]any{"job": *j, "error": err != nil && !errors.Is(err, context.Canceled), "message": msg})
-	s.emit("library", map[string]any{"slug": j.Slug})
-}
-
-func (s *Service) runDownload(ctx context.Context, j *Job) error {
-	b, err := s.store.Load(j.Slug)
-	if err != nil {
-		return err
-	}
-	if b.CoverFile == "" && b.CoverURL != "" {
-		s.setJob(j, func(j *Job) { j.Message = "Saving the cover…" })
-		if name := s.eng.SaveCover(ctx, b, s.store.Dir(b.Slug)); name != "" {
-			s.updateBook(b.Slug, func(nb *Book) { nb.CoverFile = name })
-			s.emit("library", map[string]any{"slug": b.Slug})
-		}
-	}
-	only := map[int]bool{}
-	for _, k := range j.Keys {
-		only[k] = true
-	}
-	var todo []Chapter
-	for _, c := range b.Chapters {
-		if (len(only) > 0 && !only[c.Key]) || c.State == StateOK || c.Removed || (j.From > 0 && c.Number < j.From) || (j.To > 0 && c.Number > j.To) {
-			continue
-		}
-		todo = append(todo, c)
-	}
-	if len(todo) == 0 {
-		s.setJob(j, func(j *Job) { j.Message = "Everything in that range is already saved." })
-		return nil
-	}
-	st := s.GetSettings()
-	s.setJob(j, func(j *Job) {
-		j.Total, j.Done, j.Message = len(todo), 0, fmt.Sprintf("Downloading %d chapters…", len(todo))
-	})
-
-	sem := make(chan struct{}, st.ChapterWorkers)
-	var wg sync.WaitGroup
-	var blocked error
-	var bmu sync.Mutex
-	for _, c := range todo {
-		if err := s.waitNetwork(ctx, j); err != nil {
-			break
-		}
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		wg.Add(1)
-		go func(c Chapter) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			res, err := s.eng.DownloadChapter(ctx, b, c, s.store.ChapterDir(b.Slug, c.Key), st.PageWorkers, func(done, total int) {
-				s.setJob(j, func(j *Job) { j.Message = fmt.Sprintf("%s — page %d of %d", c.Title, done, total) })
-			})
-			if ctx.Err() != nil {
-				return
-			}
-			s.updateBook(b.Slug, func(nb *Book) {
-				if nc := nb.ByKey(c.Key); nc != nil {
-					if err != nil {
-						nc.State, nc.Error = StateFailed, friendly(err).Error()
-					} else {
-						nc.State, nc.Error, nc.Pages, nc.Bytes, nc.SavedAt = StateOK, "", res.Pages, res.Bytes, time.Now()
-					}
-				}
-			})
-			if err != nil && (errors.Is(err, fetch.ErrBlocked) || errors.Is(err, browser.ErrChallengeTimeout)) {
-				bmu.Lock()
-				blocked = err
-				bmu.Unlock()
-			}
-			s.setJob(j, func(j *Job) {
-				j.Done++
-				if err != nil {
-					j.Failed++
-				}
-			})
-			s.emit("library", map[string]any{"slug": b.Slug, "chapter": c.Key})
-		}(c)
-	}
-	wg.Wait()
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	s.setJob(j, func(j *Job) {
-		j.Message = fmt.Sprintf("Saved %d of %d chapters.", j.Done-j.Failed, j.Total)
-		if j.Failed > 0 {
-			j.Message += fmt.Sprintf(" %d failed; use Retry failed to try again.", j.Failed)
-		}
-	})
-	if blocked != nil && j.Failed == j.Total {
-		return blocked
-	}
-	return nil
-}
-
-// waitNetwork holds a download while MayDownload says no (on mobile data
-// with "Only on Wi-Fi" on), checking every few seconds.
-func (s *Service) waitNetwork(ctx context.Context, j *Job) error {
-	ok := s.opts.MayDownload
-	if ok == nil || ok() {
-		return ctx.Err()
-	}
-	prev := ""
-	s.setJob(j, func(j *Job) {
-		prev, j.Message = j.Message, "Waiting for Wi-Fi. The download continues when you’re connected."
-	})
-	t := time.NewTicker(3 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			if ok() {
-				s.setJob(j, func(j *Job) { j.Message = prev })
-				return nil
-			}
-		}
-	}
-}
-
-func (s *Service) runUpdate(ctx context.Context, j *Job) error {
-	b, err := s.store.Load(j.Slug)
-	if err != nil {
-		return err
-	}
-	s.setJob(j, func(j *Job) { j.Message = "Checking " + b.SiteName + " for new chapters…" })
-	ser, err := s.eng.Discover(ctx, b.URL, nil)
-	if err != nil {
-		return err
-	}
-	var added []int
-	s.updateBook(b.Slug, func(nb *Book) {
-		added = mergeChapters(nb, ser.Chapters)
-		nb.Vars = ser.Vars
-		nb.CheckedAt = time.Now()
-		nb.NewChapters += len(added)
-		if ser.Cover != "" {
-			nb.CoverURL = ser.Cover
-		}
-		if ser.Status != "" {
-			nb.Status = ser.Status
-		}
-		if ser.Title != "" && ser.Title != "Untitled" {
-			nb.Title = ser.Title
-		}
-	})
-	if len(added) == 0 {
-		s.setJob(j, func(j *Job) { j.Message = "No new chapters." })
-		return nil
-	}
-	s.setJob(j, func(j *Job) { j.Message = fmt.Sprintf("%d new chapters.", len(added)) })
-	s.emit("newChapters", map[string]any{"slug": b.Slug, "title": b.Title, "count": len(added)})
-	if s.GetSettings().AutoDownloadNew {
-		ok, _, _, _ := b.Counts()
-		if ok > 0 { // only follow series the user is actually downloading
-			s.enqueue(&Job{Kind: "download", Slug: b.Slug, Title: b.Title, Keys: added})
-		}
-	}
-	return nil
-}
-
 func countRemoved(b *Book) int {
 	n := 0
 	for _, c := range b.Chapters {
@@ -827,16 +453,19 @@ func countRemoved(b *Book) int {
 	return n
 }
 
-// updateBook loads, changes and saves series.json under a lock.
-func (s *Service) updateBook(slug string, f func(*Book)) {
+// update loads a series, lets f change it and saves it, with no other
+// change in between. Returning an error from f saves nothing.
+func (s *Service) update(slug string, f func(*Book) error) (*Book, error) {
 	s.bookMu.Lock()
 	defer s.bookMu.Unlock()
 	b, err := s.store.Load(slug)
 	if err != nil {
-		return
+		return nil, err
 	}
-	f(b)
-	_ = s.store.Save(b)
+	if err := f(b); err != nil {
+		return nil, err
+	}
+	return b, s.store.Save(b)
 }
 
 // ---- library API for the UI ----
@@ -857,7 +486,19 @@ type LibraryItem struct {
 	ReadKey     int       `json:"readKey"`
 	FirstKey    int       `json:"firstKey"` // first saved chapter (0 = none)
 	NewChapters int       `json:"newChapters"`
+	NewFirst    int       `json:"newFirst,omitempty"` // the numbers they run from and to
+	NewLast     int       `json:"newLast,omitempty"`
+	NewSaved    int       `json:"newSaved"`
+	NewGet      int       `json:"newGet"`  // how many of them can be downloaded now
+	Waiting     int       `json:"waiting"` // chapters waiting to download
+	KeepUp      bool      `json:"keepUp"`
+	ReadCount   int       `json:"readCount"`
+	Finished    bool      `json:"finished"`
+	NextKey     int       `json:"nextKey,omitempty"` // what to read next
+	Back        *Place    `json:"back,omitempty"`
+	BackNumber  int       `json:"backNumber,omitempty"`
 	Status      string    `json:"status"`
+	Description string    `json:"description,omitempty"` // shown on the series page at once
 	AddedAt     time.Time `json:"addedAt"`
 	ReadAt      time.Time `json:"readAt,omitzero"`
 }
@@ -873,7 +514,7 @@ func (s *Service) Library() ([]LibraryItem, error) {
 		ok, failed, _, bytes := b.Counts()
 		it := LibraryItem{Slug: b.Slug, Title: b.Title, Type: b.Type, SiteName: b.SiteName, URL: b.URL,
 			Total: len(b.Chapters) - countRemoved(b), Downloaded: ok, Failed: failed, Bytes: bytes,
-			ReadKey: b.ReadKey, NewChapters: b.NewChapters, Status: b.Status, AddedAt: b.AddedAt, ReadAt: b.ReadAt}
+			ReadKey: b.ReadKey, NewChapters: b.NewCount(), Status: b.Status, Description: b.Description, Waiting: b.WantedCount(), KeepUp: b.KeepUp, Back: b.Back, AddedAt: b.AddedAt, ReadAt: b.ReadAt}
 		it.Cover = s.coverPath(b)
 		for _, c := range b.Chapters {
 			if c.State == StateOK {
@@ -884,6 +525,39 @@ func (s *Service) Library() ([]LibraryItem, error) {
 		if c := b.ByKey(b.ReadKey); c != nil {
 			it.ReadNumber = c.Number
 		}
+		if b.Back != nil {
+			if c := b.ByKey(b.Back.Key); c != nil {
+				it.BackNumber = c.Number
+			}
+		}
+		first := 0
+		for _, c := range b.Chapters {
+			if c.New {
+				if it.NewFirst == 0 {
+					it.NewFirst = c.Number
+				}
+				it.NewLast = c.Number
+				if c.State == StateOK {
+					it.NewSaved++
+				} else if !c.Wanted && !c.Removed {
+					it.NewGet++
+				}
+			}
+			if c.Read {
+				it.ReadCount++
+				continue
+			}
+			if first == 0 {
+				first = c.Key
+			}
+			if it.NextKey == 0 && c.Number >= it.ReadNumber {
+				it.NextKey = c.Key
+			}
+		}
+		if it.NextKey == 0 {
+			it.NextKey = first
+		}
+		it.Finished = len(b.Chapters) > 0 && it.ReadCount == len(b.Chapters)
 		out = append(out, it)
 	}
 	return out, nil
@@ -944,14 +618,15 @@ type ChapterView struct {
 	Number    int      `json:"number"`
 	Total     int      `json:"total"`
 	Title     string   `json:"title"`
-	Pages     []string `json:"pages"`
-	Dims      [][2]int `json:"dims"` // width, height of each page (0,0 if unknown)
+	Pages     []string `json:"pages"` // "" for one that's missing
+	Dims      [][2]int `json:"dims"`  // width, height of each page (0,0 if unknown)
 	PrevKey   int      `json:"prevKey"`
 	NextKey   int      `json:"nextKey"`
 	NextSaved bool     `json:"nextSaved"`
 	ReadMode  string   `json:"readMode"`
 	ReadPage  int      `json:"readPage"`
 	Source    string   `json:"source"`
+	Read      bool     `json:"read"`
 }
 
 // Chapter returns a saved chapter's page links for the reader.
@@ -969,12 +644,24 @@ func (s *Service) Chapter(slug string, key int) (*ChapterView, error) {
 	if idx < 0 {
 		return nil, fmt.Errorf("that chapter isn't in this series")
 	}
+	if b.Chapters[idx].State == StateOK && s.lostPages(slug, key) {
+		if b, err = s.markLost(slug, key); err != nil {
+			return nil, err
+		}
+		if idx >= len(b.Chapters) || b.Chapters[idx].Key != key {
+			return nil, errors.New("that chapter has just moved. Open it again")
+		}
+	}
 	c := b.Chapters[idx]
 	v := &ChapterView{Slug: slug, Series: b.Title, Key: key, Number: c.Number, Total: len(b.Chapters), Title: c.Title,
-		Pages: []string{}, ReadMode: s.readMode(b), Source: c.URL}
+		Pages: []string{}, ReadMode: s.readMode(b), Source: c.URL, Read: c.Read}
 	if c.State == StateOK {
 		files, _ := s.store.PageFiles(slug, key)
-		for _, f := range files {
+		for _, f := range inPlace(files, c.Pages) {
+			if f == "" {
+				v.Pages, v.Dims = append(v.Pages, ""), append(v.Dims, [2]int{})
+				continue
+			}
 			v.Pages = append(v.Pages, fmt.Sprintf(FilePrefix+"%s/ch/%05d/%s", slug, key, f))
 			w, h := imageSize(filepath.Join(s.store.ChapterDir(slug, key), f))
 			v.Dims = append(v.Dims, [2]int{w, h})
@@ -989,110 +676,26 @@ func (s *Service) Chapter(slug string, key int) (*ChapterView, error) {
 	}
 	if b.ReadKey == key {
 		v.ReadPage = b.ReadPage
+	} else if b.Back != nil && b.Back.Key == key {
+		v.ReadPage = b.Back.Page // back to the page that was left
 	}
 	return v, nil
-}
-
-// SetReading remembers the reading place.
-func (s *Service) SetReading(slug string, key, page int) error {
-	s.updateBook(slug, func(b *Book) {
-		b.ReadKey, b.ReadPage, b.ReadAt = key, page, time.Now()
-		b.NewChapters = 0
-	})
-	return nil
 }
 
 // SetReadMode sets a series' reading mode ("" = default).
 func (s *Service) SetReadMode(slug, mode string) error {
 	switch mode {
-	case "", "strip", "rtl", "ltr":
+	case "", "strip", "rtl", "ltr", "spread":
 	default:
 		return fmt.Errorf("unknown reading mode %q", mode)
 	}
-	s.updateBook(slug, func(b *Book) { b.ReadMode = mode })
-	return nil
+	_, err := s.update(slug, func(b *Book) error { b.ReadMode = mode; return nil })
+	return err
 }
 
-// Download queues chapters from..to (0 = all) of a saved series.
-func (s *Service) Download(slug string, from, to int) error {
-	b, err := s.store.Load(slug)
-	if err != nil {
-		return err
-	}
-	s.enqueue(&Job{Kind: "download", Slug: slug, Title: b.Title, From: from, To: to})
-	return nil
-}
-
-// RetryFailed resets failed chapters and queues them.
-func (s *Service) RetryFailed(slug string) error {
-	b, err := s.store.Load(slug)
-	if err != nil {
-		return err
-	}
-	// Only the chapters that failed: chapters never asked for stay as
-	// they are.
-	var keys []int
-	s.updateBook(slug, func(b *Book) {
-		for i := range b.Chapters {
-			if b.Chapters[i].State == StateFailed {
-				b.Chapters[i].State, b.Chapters[i].Error = StatePending, ""
-				keys = append(keys, b.Chapters[i].Key)
-			}
-		}
-	})
-	if len(keys) == 0 {
-		return nil
-	}
-	s.enqueue(&Job{Kind: "download", Slug: slug, Title: b.Title, Keys: keys})
-	return nil
-}
-
-// CheckUpdates queues a new-chapter check for one series.
-func (s *Service) CheckUpdates(slug string) error {
-	b, err := s.store.Load(slug)
-	if err != nil {
-		return err
-	}
-	s.enqueue(&Job{Kind: "update", Slug: slug, Title: b.Title})
-	return nil
-}
-
-// CheckAll queues a check for every series.
-func (s *Service) CheckAll(auto bool) int {
-	books, _ := s.store.List()
-	for _, b := range books {
-		s.enqueue(&Job{Kind: "update", Slug: b.Slug, Title: b.Title, Auto: auto})
-	}
-	return len(books)
-}
-
-// DeleteSeries removes a series and its files.
+// DeleteSeries stops a series' jobs, then removes it and its files.
 func (s *Service) DeleteSeries(slug string) error {
-	s.mu.Lock()
-	busy := false
-	for _, r := range s.running {
-		busy = busy || r.Slug == slug
-	}
-	var keep []*Job
-	for _, j := range s.queue {
-		if j.Slug != slug {
-			keep = append(keep, j)
-		}
-	}
-	s.queue = keep
-	s.mu.Unlock()
-	if busy {
-		s.mu.Lock()
-		for _, r := range s.running {
-			if r.Slug == slug {
-				if c := s.cancels[r.ID]; c != nil {
-					c()
-				}
-			}
-		}
-		s.mu.Unlock()
-		time.Sleep(300 * time.Millisecond)
-	}
+	s.jobs.Drop(Media, slug)
 	s.bookMu.Lock()
 	err := s.store.Delete(slug)
 	s.bookMu.Unlock()
@@ -1103,24 +706,35 @@ func (s *Service) DeleteSeries(slug string) error {
 // FreeChapters deletes saved pages of chapters from..to to free space; the
 // chapters stay in the list and can be downloaded again.
 func (s *Service) FreeChapters(slug string, from, to int) (int64, error) {
+	return s.free(slug, func(c *Chapter) bool { return c.Number >= from && (to <= 0 || c.Number <= to) })
+}
+
+// FreeKeys deletes the saved pages of these chapters; they stay listed.
+func (s *Service) FreeKeys(slug string, keys []int) (int64, error) {
+	ask := map[int]bool{}
+	for _, k := range keys {
+		ask[k] = true
+	}
+	return s.free(slug, func(c *Chapter) bool { return ask[c.Key] })
+}
+
+// free deletes the saved pages of the chapters pick chooses. They become
+// not saved, and nothing downloads them again until they're asked for.
+func (s *Service) free(slug string, pick func(c *Chapter) bool) (int64, error) {
 	var freed int64
-	s.bookMu.Lock()
-	defer s.bookMu.Unlock()
-	b, err := s.store.Load(slug)
-	if err != nil {
-		return 0, err
-	}
-	for i := range b.Chapters {
-		c := &b.Chapters[i]
-		if c.State != StateOK || c.Number < from || (to > 0 && c.Number > to) {
-			continue
+	_, err := s.update(slug, func(b *Book) error {
+		for i := range b.Chapters {
+			c := &b.Chapters[i]
+			if c.State != StateOK || !pick(c) {
+				continue
+			}
+			if os.RemoveAll(s.store.ChapterDir(slug, c.Key)) == nil {
+				freed += c.Bytes
+				c.State, c.Pages, c.Bytes, c.Wanted = StatePending, 0, 0, false
+			}
 		}
-		if os.RemoveAll(s.store.ChapterDir(slug, c.Key)) == nil {
-			freed += c.Bytes
-			c.State, c.Pages, c.Bytes = StatePending, 0, 0
-		}
-	}
-	err = s.store.Save(b)
+		return nil
+	})
 	s.emit("library", map[string]any{"slug": slug})
 	return freed, err
 }
@@ -1141,10 +755,12 @@ func friendly(err error) error {
 	}
 	var he *fetch.HTTPError
 	switch {
-	case errors.Is(err, browser.ErrChallengeTimeout):
-		return errors.New("the site's 'verify you are human' check wasn't completed. Open the site window, tick the box, then retry")
+	case errors.Is(err, fetch.ErrOffline):
+		return errors.New("You're offline. Check your internet connection, then try again.")
+	case fetch.IsDiskFull(err):
+		return errors.New("Storage is full. Free up some space, then try again.")
 	case errors.Is(err, fetch.ErrBlocked):
-		return errors.New("the site is asking for a 'verify you are human' check. Retry; the site window will open so you can tick it")
+		return errors.New("the site refused the request. Open it in your browser to check it works, then try again")
 	case errors.As(err, &he) && he.Status == 404:
 		return fmt.Errorf("the site says this page doesn't exist (404). It may have moved: %s", shortURL(he.URL))
 	case errors.As(err, &he) && (he.Status == 403 || he.Status == 401):
@@ -1164,52 +780,4 @@ func friendly(err error) error {
 func (s *Service) Recognises(link string) bool {
 	_, err := s.eng.Sites.Match(link)
 	return err == nil
-}
-
-// DownloadKeys queues exactly these chapters of a saved series.
-func (s *Service) DownloadKeys(slug string, keys []int) error {
-	b, err := s.store.Load(slug)
-	if err != nil {
-		return err
-	}
-	if len(keys) == 0 {
-		return nil
-	}
-	s.updateBook(slug, func(nb *Book) {
-		for _, k := range keys {
-			if c := nb.ByKey(k); c != nil && c.State == StateFailed {
-				c.State, c.Error = StatePending, ""
-			}
-		}
-	})
-	s.enqueue(&Job{Kind: "download", Slug: slug, Title: b.Title, Keys: append([]int(nil), keys...)})
-	return nil
-}
-
-// FreeKeys deletes the saved pages of these chapters; they stay listed.
-func (s *Service) FreeKeys(slug string, keys []int) (int64, error) {
-	want := map[int]bool{}
-	for _, k := range keys {
-		want[k] = true
-	}
-	var freed int64
-	s.bookMu.Lock()
-	defer s.bookMu.Unlock()
-	b, err := s.store.Load(slug)
-	if err != nil {
-		return 0, err
-	}
-	for i := range b.Chapters {
-		c := &b.Chapters[i]
-		if !want[c.Key] || c.State != StateOK {
-			continue
-		}
-		if os.RemoveAll(s.store.ChapterDir(slug, c.Key)) == nil {
-			freed += c.Bytes
-			c.State, c.Pages, c.Bytes = StatePending, 0, 0
-		}
-	}
-	err = s.store.Save(b)
-	s.emit("library", map[string]any{"slug": slug})
-	return freed, err
 }

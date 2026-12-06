@@ -1,5 +1,5 @@
 <resources>
-    <style name="Theme.NovelArchiver" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.InkShelfs" parent="Theme.MaterialComponents.DayNight.NoActionBar">
         <item name="android:statusBarColor">@color/status_bar</item>
         <item name="android:windowBackground">@color/bg_dark</item>
         <item name="colorPrimary">@color/primary_accent</item>

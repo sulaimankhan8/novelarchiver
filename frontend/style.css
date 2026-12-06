@@ -1,4 +1,4 @@
-/* NovelArchiver — app shell styles.
+/* InkShelfs — app shell styles.
    Tokens match the offline reader (internal/reader) so library and reader
    feel like one book. Light = paper, dark = night, sepia = old paper. */
 
@@ -789,4 +789,46 @@ main.view { padding: 36px 0 96px; }
 /* Nothing may widen the page: a phone must never scroll sideways. */
 html, body { overflow-x: clip; }
 .top__in > * { flex-shrink: 0; }
-.top__in > .mjobs-pill { flex-shrink: 1; }
+
+/* Listen mode: "Continue listening" on the shelf (a mini-player on Android while a chapter plays). */
+.listen-strip { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; padding: 10px 12px;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.listen-strip__cover { flex: none; width: 36px; }
+.listen-strip__cover > * { width: 36px; max-width: 36px; }
+.listen-strip__txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.listen-strip__txt b, .listen-strip__txt > span:not(.bar) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.listen-strip__txt > span:not(.bar) { color: var(--muted); font-size: 13px; }
+.listen-strip__txt .bar { margin-top: 3px; width: 100%; }
+.listen-strip__play { min-width: 44px; justify-content: center; }
+.listen-strip__x { padding: 0 10px; }
+
+/* Listen mode: how names are said (per novel). */
+.pron { max-width: 640px; width: min(640px, calc(100vw - 24px)); }
+.pron h3 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
+.pron__add { display: grid; grid-template-columns: 1fr 1fr auto auto; gap: 6px; }
+.pron__lists { max-height: min(50vh, 420px); overflow: auto; }
+.pron__row { display: grid; grid-template-columns: minmax(70px, 1fr) auto minmax(90px, 1.4fr) auto auto; gap: 6px; align-items: center; padding: 4px 0; border-top: 1px solid var(--line-2); }
+.pron__row b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pron__row .muted { font-size: 12px; font-variant-numeric: tabular-nums; }
+.pron .input { min-height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; min-width: 0; }
+@media (max-width: 520px) {
+  .pron__add { grid-template-columns: 1fr 1fr; }
+  .pron__row { grid-template-columns: 1fr auto auto; }
+  .pron__row > span { display: none; }
+  .pron__row input { grid-column: 1 / -1; grid-row: 2; }
+}
+
+.cast .pron__row { grid-template-columns: minmax(80px, 1fr) auto minmax(120px, 1.2fr) auto 0; }
+.cast .select { min-height: 38px; min-width: 0; }
+@media (max-width: 520px) { .cast .pron__row { grid-template-columns: 1fr auto; } .cast .pron__row select { grid-column: 1; } }
+
+/* ---------------------------------------------------------------- job list */
+.jobs__head { display: flex; align-items: center; gap: 8px; min-height: 40px; }
+.job--line { display: flex; flex-direction: row; align-items: center; gap: 12px; padding: 12px 16px; }
+.job--line > span:nth-child(2) { flex: 1; min-width: 0; }
+.job__name a { color: inherit; text-decoration: none; }
+.job__foot { flex-wrap: wrap; }
+.sfail summary { cursor: pointer; }
+.sfail { display: block; }
+.sfail__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 10px; }
+.toc__get { background: none; border: 0; padding: 0; font: inherit; text-align: left; cursor: pointer; min-height: 44px; }

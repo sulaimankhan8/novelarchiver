@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"novelarchiver/internal/clean"
 )
 
 // Chapter states.
@@ -35,7 +37,18 @@ const (
 
 // Chapter is one entry of a stored book.
 type Chapter struct {
-	Number int    `json:"number"`
+	Number int `json:"number"`
+	// File names the chapter's files and never changes, so when a site
+	// adds a chapter near the start and later numbers move, every saved
+	// file still belongs to its own chapter. 0 means the same as Number.
+	// Use ID() to read it.
+	File int `json:"file,omitempty"`
+	// Wanted means the chapter was asked for and is waiting to download
+	// (on a saved chapter: to be downloaded again). A chapter that is
+	// neither saved nor wanted is never downloaded by itself.
+	Wanted bool `json:"wanted,omitempty"`
+	// New marks a chapter a check found that hasn't been opened yet.
+	New    bool   `json:"new,omitempty"`
 	Title  string `json:"title"`
 	URL    string `json:"url,omitempty"`
 	Index  int    `json:"index"`
@@ -82,6 +95,27 @@ type Book struct {
 	UpdatedAt       time.Time         `json:"updatedAt"`
 	// CheckedAt is when an update last finished for this book.
 	CheckedAt time.Time `json:"checkedAt,omitempty"`
+	// AutoTriedAt is when the check at app start last tried this book.
+	AutoTriedAt time.Time `json:"autoTriedAt,omitzero"`
+
+	// Schema is the version of this file; see Migrate.
+	Schema int `json:"schema,omitempty"`
+	// NextID is the first chapter ID that has never been used.
+	NextID int `json:"nextId,omitempty"`
+	// KeepUp downloads chapters that checks find. When it is off, they
+	// are only listed.
+	KeepUp bool `json:"keepUp,omitempty"`
+	// NextURL is the link after the last chapter, for a site with no
+	// chapter list ("" = none known). CrawlTo is how far to follow such
+	// links: 0 = don't, -1 = to the end, N = up to chapter N.
+	NextURL string `json:"nextUrl,omitempty"`
+	CrawlTo int    `json:"crawlTo,omitempty"`
+	// CrawlNew marks the chapters found that way as New.
+	CrawlNew bool `json:"crawlNew,omitempty"`
+	// Short remembers a suspiciously short chapter list (see ShortList).
+	Short *ShortList `json:"short,omitempty"`
+	// Previous is where the book came from before its site was changed.
+	Previous *OldSource `json:"previous,omitempty"`
 
 	// Language is "zh", "ja" or "ko" for a novel that is translated to
 	// English as it downloads; empty for English novels.
@@ -96,6 +130,26 @@ type Book struct {
 	// Names are the user's fixes for names the translation gets wrong or
 	// spells differently between chapters: original -> English.
 	Names map[string]string `json:"names,omitempty"`
+}
+
+// ShortList is a chapter list that was refused because most of the known
+// chapters were missing from it. Sites do sometimes take chapters down for
+// good, so the same list is accepted once it has stayed the same for a day.
+type ShortList struct {
+	Hash string    `json:"hash"`
+	Seen time.Time `json:"seen"`
+}
+
+// OldSource is enough of a book's earlier site to go back to it.
+type OldSource struct {
+	SiteID          string            `json:"siteId"`
+	SiteName        string            `json:"siteName"`
+	URL             string            `json:"url"`
+	Status          string            `json:"status,omitempty"`
+	CoverURL        string            `json:"coverUrl,omitempty"`
+	FirstChapterURL string            `json:"firstChapterUrl,omitempty"`
+	Vars            map[string]string `json:"vars,omitempty"`
+	Chapters        []Chapter         `json:"chapters"`
 }
 
 // Foreign reports whether the book is in another language than English.
@@ -137,11 +191,19 @@ func (b *Book) GoneCount() int {
 // Store is the on-disk library.
 type Store struct {
 	Root string
-	mu   sync.Mutex
+	mu   sync.Mutex // writes of book.json
+	rmu  sync.Mutex // writes of reading.json
+	ids  idCache
+	// cache holds the last few books used, already read.
+	cache bookCache
+	sizes sync.Map // slug -> bookSize
+	// renumbered are told when a book's chapter numbers change.
+	renumbered []func(slug string)
 }
 
 // DefaultRoot is %AppData%/NovelArchiver/library (or the platform
-// equivalent). NOVELARCHIVER_LIBRARY overrides it.
+// equivalent). NOVELARCHIVER_LIBRARY overrides it. The folder and
+// variable keep their pre-InkShelfs names so existing libraries carry over.
 func DefaultRoot() string {
 	if v := os.Getenv("NOVELARCHIVER_LIBRARY"); v != "" {
 		return v
@@ -192,21 +254,32 @@ func (s *Store) dir(slug string) string { return filepath.Join(s.Root, slug) }
 
 // ChapterPath is where a chapter fragment lives.
 func (s *Store) ChapterPath(slug string, num int) string {
-	return filepath.Join(s.dir(slug), "chapters", fmt.Sprintf("%04d.html", num))
+	return s.ChapterFile(slug, s.FileID(slug, num))
+}
+
+// ChapterFile is ChapterPath for a chapter ID instead of its number.
+func (s *Store) ChapterFile(slug string, id int) string {
+	return filepath.Join(s.dir(slug), "chapters", fmt.Sprintf("%04d.html", id))
 }
 
 // TranslationPath is where a chapter's English translation lives.
 func (s *Store) TranslationPath(slug string, num int) string {
-	return filepath.Join(s.dir(slug), "chapters", fmt.Sprintf("%04d.en.html", num))
+	return s.TranslationFile(slug, s.FileID(slug, num))
+}
+
+// TranslationFile is TranslationPath for a chapter ID.
+func (s *Store) TranslationFile(slug string, id int) string {
+	return filepath.Join(s.dir(slug), "chapters", fmt.Sprintf("%04d.en.html", id))
 }
 
 // WriteTranslation stores a chapter's English translation.
 func (s *Store) WriteTranslation(slug string, num int, html string) error {
-	p := s.TranslationPath(slug, num)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(p, []byte(html), 0o644)
+	return s.WriteTranslationID(slug, s.FileID(slug, num), html)
+}
+
+// WriteTranslationID is WriteTranslation for a chapter ID.
+func (s *Store) WriteTranslationID(slug string, id int, html string) error {
+	return replaceFile(s.TranslationFile(slug, id), []byte(html))
 }
 
 // ReadTranslation loads a chapter's English translation.
@@ -253,7 +326,15 @@ func (s *Store) Load(slug string) (*Book, error) {
 	if err := validSlug(slug); err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(s.dir(slug), "book.json"))
+	path := filepath.Join(s.dir(slug), "book.json")
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if b := s.cache.get(slug, st); b != nil {
+		return b, nil
+	}
+	data, err := readShared(path)
 	if err != nil {
 		return nil, err
 	}
@@ -261,17 +342,52 @@ func (s *Store) Load(slug string) (*Book, error) {
 	if err := json.Unmarshal(data, &b); err != nil {
 		return nil, err
 	}
+	// If it was replaced after st was read, the entry just won't match.
+	s.cache.put(slug, st, &b)
 	return &b, nil
 }
 
-// Save writes book.json atomically (temp file + rename), so a crash never
-// leaves a half-written file.
+// Save writes the whole of book.json. Use it only for a book nothing else
+// can be changing (one that is being created). Everything else goes through
+// Update, or it would undo what another job just recorded.
 func (s *Store) Save(b *Book) error {
 	if err := validSlug(b.Slug); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.save(b)
+}
+
+// Update loads the book, lets f change it and saves it, with no other
+// change in between. Returning an error from f saves nothing. It returns
+// the book as saved.
+func (s *Store) Update(slug string, f func(b *Book) error) (*Book, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, err := s.Load(slug)
+	if err != nil {
+		return nil, err
+	}
+	if err := f(b); err != nil {
+		return nil, err
+	}
+	return b, s.save(b)
+}
+
+// Exclusive runs f while nothing else changes a book or a reading place. f
+// can read them, but must not call Update, Save or UpdateReading.
+func (s *Store) Exclusive(f func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	return f()
+}
+
+// save writes book.json atomically (temp file + rename), so a crash never
+// leaves a half-written file. Callers hold s.mu.
+func (s *Store) save(b *Book) error {
 	b.UpdatedAt = time.Now()
 	if b.AddedAt.IsZero() {
 		b.AddedAt = b.UpdatedAt
@@ -280,15 +396,21 @@ func (s *Store) Save(b *Book) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(b, "", "  ")
+	data, err := json.Marshal(b)
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(dir, "book.json.tmp")
-	if err := writeSynced(tmp, data); err != nil {
+	path := filepath.Join(dir, "book.json")
+	s.ids.forget(b.Slug)
+	s.cache.forget(b.Slug)
+	if err := replaceFile(path, data); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, "book.json"))
+	if st, err := os.Stat(path); err == nil {
+		s.cache.put(b.Slug, st, b)
+	}
+	s.ids.forget(b.Slug)
+	return nil
 }
 
 // List returns every stored book, newest first.
@@ -310,22 +432,36 @@ func (s *Store) List() ([]*Book, error) {
 	return out, nil
 }
 
-// WriteChapter stores a cleaned fragment.
+// WriteChapter stores a cleaned fragment. The old copy stays until the new
+// one is completely written.
 func (s *Store) WriteChapter(slug string, num int, html string) error {
-	p := s.ChapterPath(slug, num)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(p, []byte(html), 0o644)
+	return s.WriteChapterID(slug, s.FileID(slug, num), html)
 }
 
-// ReadChapter loads a cleaned fragment.
+// WriteChapterID is WriteChapter for a chapter ID.
+func (s *Store) WriteChapterID(slug string, id int, html string) error {
+	return replaceFile(s.ChapterFile(slug, id), []byte(html))
+}
+
+// ReadChapterID is ReadChapter for a chapter ID.
+func (s *Store) ReadChapterID(slug string, id int) (string, error) {
+	if err := validSlug(slug); err != nil {
+		return "", err
+	}
+	b, err := os.ReadFile(s.ChapterFile(slug, id))
+	return clean.Saved(string(b)), err
+}
+
+// ReadChapter loads a cleaned fragment. Chapters saved before the cleaner
+// removed a site's repeated text are repaired as they're read: the reader,
+// listen mode and exports all read them here, so they agree on the text,
+// and the saved file isn't touched.
 func (s *Store) ReadChapter(slug string, num int) (string, error) {
 	if err := validSlug(slug); err != nil {
 		return "", err
 	}
 	b, err := os.ReadFile(s.ChapterPath(slug, num))
-	return string(b), err
+	return clean.Saved(string(b)), err
 }
 
 // ImageName is the stored file name for an image URL.
@@ -349,11 +485,12 @@ func (s *Store) WriteFile(slug, rel string, data []byte) error {
 	if !strings.HasPrefix(p, s.dir(slug)+string(os.PathSeparator)) {
 		return fmt.Errorf("bad path %q", rel)
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(p, data, 0o644)
+	return replaceFile(p, data)
 }
+
+// AudioDir is where listen mode keeps a book's rendered audio. It is a
+// cache: never backed up, and safe to delete at any time.
+func (s *Store) AudioDir(slug string) string { return filepath.Join(s.dir(slug), "audio") }
 
 // FilePath resolves a file inside a book folder, refusing path escapes.
 func (s *Store) FilePath(slug, rel string) (string, error) {
@@ -376,27 +513,28 @@ func (s *Store) DeleteBook(slug string) error {
 }
 
 // DeleteChapters frees space by removing downloaded chapters from..to
-// (inclusive). They stay in the chapter list so they can be re-downloaded.
+// (inclusive). They stay in the chapter list as not saved, and nothing
+// downloads them again until they're asked for.
 func (s *Store) DeleteChapters(slug string, from, to int) (int, error) {
-	b, err := s.Load(slug)
-	if err != nil {
-		return 0, err
-	}
 	if from < 1 || to < from {
 		return 0, fmt.Errorf("invalid range %d–%d", from, to)
 	}
 	n := 0
-	for i := range b.Chapters {
-		c := &b.Chapters[i]
-		if c.Number < from || c.Number > to || c.State != StateOK {
-			continue
+	_, err := s.Update(slug, func(b *Book) error {
+		for i := range b.Chapters {
+			c := &b.Chapters[i]
+			if c.Number < from || c.Number > to || c.State != StateOK {
+				continue
+			}
+			if err := os.Remove(s.ChapterFile(slug, c.ID())); err == nil || errors.Is(err, fs.ErrNotExist) {
+				_ = os.Remove(s.TranslationFile(slug, c.ID()))
+				c.State, c.Words, c.Wanted, c.Translated, c.TranslateError, c.Revised = StatePending, 0, false, false, "", ""
+				n++
+			}
 		}
-		if err := os.Remove(s.ChapterPath(slug, c.Number)); err == nil || errors.Is(err, fs.ErrNotExist) {
-			c.State, c.Words = StatePending, 0
-			n++
-		}
-	}
-	return n, s.Save(b)
+		return nil
+	})
+	return n, err
 }
 
 // DeleteImages removes chapter images (text stays readable; images show as
@@ -410,51 +548,50 @@ func (s *Store) DeleteImages(slug string) error {
 
 // Size returns the bytes used by one book.
 func (s *Store) Size(slug string) int64 {
-	var total int64
-	_ = filepath.WalkDir(s.dir(slug), func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			if info, err := d.Info(); err == nil {
-				total += info.Size()
+	if v, ok := s.sizes.Load(slug); ok && v.(bookSize).current() {
+		return v.(bookSize).total
+	}
+	z := bookSize{at: time.Now(), dirs: map[string]time.Time{}}
+	_ = filepath.WalkDir(s.dir(slug), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			// Not d.Info: on Windows that can be an old time.
+			if info, err := os.Stat(path); err == nil {
+				z.dirs[path] = info.ModTime()
 			}
+		} else if info, err := d.Info(); err == nil {
+			z.total += info.Size()
 		}
 		return nil
 	})
-	return total
+	s.sizes.Store(slug, z)
+	return z.total
 }
 
-// Reading is where the reader last stopped in a book. It lives in its own
-// file (reading.json) so a download saving book.json never overwrites it.
-type Reading struct {
-	Chapter int       `json:"chapter"`
-	At      time.Time `json:"at"`
+// bookSize is a book's size on disk when its folders were last changed.
+// Files are saved by replacing them, which changes their folder, so
+// looking at the folders is enough. A big library has too many files to
+// look at each one every time it's shown.
+type bookSize struct {
+	total int64
+	at    time.Time // when it was added up
+	dirs  map[string]time.Time
 }
 
-// Reading returns the saved reading place (zero if none).
-func (s *Store) Reading(slug string) Reading {
-	var r Reading
-	if validSlug(slug) != nil {
-		return r
+func (z bookSize) current() bool {
+	for path, changed := range z.dirs {
+		// Some drives keep times to 2 seconds, so a change straight after
+		// adding it up could leave the folder's time the same.
+		if z.at.Sub(changed) < 2*time.Second {
+			return false
+		}
+		if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(changed) {
+			return false
+		}
 	}
-	if data, err := os.ReadFile(filepath.Join(s.dir(slug), "reading.json")); err == nil {
-		_ = json.Unmarshal(data, &r)
-	}
-	return r
-}
-
-// SetReading records the chapter the reader is on.
-func (s *Store) SetReading(slug string, chapter int) error {
-	if err := validSlug(slug); err != nil {
-		return err
-	}
-	if _, err := os.Stat(filepath.Join(s.dir(slug), "book.json")); err != nil {
-		return err
-	}
-	data, _ := json.Marshal(Reading{Chapter: chapter, At: time.Now()})
-	tmp := filepath.Join(s.dir(slug), "reading.json.tmp")
-	if err := writeSynced(tmp, data); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(s.dir(slug), "reading.json"))
+	return len(z.dirs) > 0
 }
 
 // ImageBytes returns the bytes used by a book's chapter images.
@@ -469,22 +606,4 @@ func (s *Store) ImageBytes(slug string) int64 {
 		return nil
 	})
 	return total
-}
-
-// writeSynced writes a file and flushes it to disk before it is renamed
-// into place, so a crash or power loss never leaves an empty book.json.
-func writeSynced(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	return f.Close()
 }

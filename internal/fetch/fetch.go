@@ -41,6 +41,11 @@ var ErrBlocked = errors.New("site blocked the request (bot check or access denie
 // none is available on this platform/build yet.
 var ErrNeedsBrowser = errors.New("this site only works through the in-app browser")
 
+// ErrNoWindow is returned when the site window can't be used just now: on
+// a phone it belongs to the app's screen, which Android may close while the
+// app keeps running (listening). Work that needs it waits for the screen.
+var ErrNoWindow = errors.New("waiting for InkShelfs to be open")
+
 // HTTPError is a non-retryable HTTP status.
 type HTTPError struct {
 	Status int
@@ -75,7 +80,7 @@ type hostGate struct {
 	extra time.Duration
 }
 
-const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 NovelArchiver/2"
+const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 InkShelfs/2"
 
 // NewHTTP builds an HTTP fetcher.
 func NewHTTP(o Options) *HTTP {
@@ -187,6 +192,7 @@ func (h *HTTP) Get(ctx context.Context, rawURL, referer string) (*Page, error) {
 		page, err := h.once(ctx, rawURL, referer)
 		if err == nil {
 			g.faster()
+			Alive(ctx)
 			return page, nil
 		}
 		lastErr = err

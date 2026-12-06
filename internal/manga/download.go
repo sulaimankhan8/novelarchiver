@@ -13,11 +13,16 @@ import (
 	"time"
 
 	"novelarchiver/internal/fetch"
+	"novelarchiver/internal/library"
 )
 
 // ErrNotImage means a page link returned something that isn't a picture
 // (an error page, a bot check).
 var ErrNotImage = errors.New("the site sent something that isn't an image")
+
+// ErrWorse means the site's copy of a saved chapter has less than half its
+// pages, so the saved one is kept.
+var ErrWorse = errors.New("the site's version looks incomplete, so your copy was kept")
 
 // imageType detects an image from its first bytes and returns its extension.
 func imageType(b []byte) string {
@@ -74,6 +79,9 @@ func (e *Engine) DownloadChapter(ctx context.Context, b *Book, ch Chapter, dir s
 	imgs, referer, err := e.Pages(ctx, b.SiteID, b.Vars, ChapterRef{Number: ch.Number, Title: ch.Title, URL: ch.URL, ID: ch.ID})
 	if err != nil {
 		return nil, err
+	}
+	if ch.State == StateOK && len(imgs)*2 < ch.Pages {
+		return nil, ErrWorse
 	}
 	part := dir + ".part"
 	_ = os.RemoveAll(part)
@@ -135,10 +143,18 @@ feed:
 		_ = os.RemoveAll(part)
 		return nil, firstErr
 	}
-	_ = os.RemoveAll(dir)
-	if err := os.Rename(part, dir); err != nil {
+	// The old pages are set aside, not deleted, until the new ones are in
+	// place (see recover).
+	old := dir + ".old"
+	_ = os.RemoveAll(old)
+	if err := os.Rename(dir, old); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	if err := os.Rename(part, dir); err != nil {
+		_ = os.Rename(old, dir)
+		return nil, err
+	}
+	_ = os.RemoveAll(old)
 	return &ChapterResult{Pages: len(imgs), Bytes: total.Load()}, nil
 }
 
@@ -156,7 +172,7 @@ func (e *Engine) SaveCover(ctx context.Context, b *Book, dir string) string {
 		return ""
 	}
 	name := "cover" + ext
-	if os.WriteFile(filepath.Join(dir, name), data, 0o644) != nil {
+	if library.ReplaceFile(filepath.Join(dir, name), data) != nil {
 		return ""
 	}
 	return name

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>InkShelfs</title>
+  <script>
+    // Show the saved theme and style before anything else appears.
+    (function () {
+      var t = 'system', s = 'midnight';
+      try { t = localStorage.getItem('na-theme') || t; s = localStorage.getItem('ink-style') || s; } catch (e) {}
+      if (t === 'system') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = t;
+      document.documentElement.dataset.style = s === 'paper' ? 'paper' : 'midnight';
+    })();
+  </script>
+  <link rel="stylesheet" href="ui/ui.css">
+  <link rel="stylesheet" href="ui/desk.css">
+</head>
+<body>
+  <div id="shell">
+    <div id="banner" role="status" hidden></div>
+    <main id="pages"></main>
+    <div id="mini" class="tint" hidden></div>
+    <div id="foot" hidden></div>
+    <nav id="tabs" aria-label="Main"></nav>
+  </div>
+  <div id="over"></div>
+  <div id="bar" hidden></div>
+  <div id="say"></div>
+  <script src="android-shim.js"></script>
+  <script src="ui/core.js"></script>
+  <script src="ui/data.js"></script>
+  <script src="ui/library.js"></script>
+  <script src="ui/book.js"></script>
+  <script src="ui/more.js"></script>
+  <script src="ui/discover.js"></script>
+  <script src="ui/reader.js"></script>
+  <script src="ui/comic.js"></script>
+  <script src="ui/settings.js"></script>
+  <script src="ui/options.js"></script>
+  <script src="ui/speaker.js"></script>
+  <script src="ui/player.js"></script>
+  <script src="ui/desk.js"></script>
+  <script src="ui/start.js"></script>
+</body>
+</html>

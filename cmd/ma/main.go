@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"novelarchiver/internal/jobs"
 	"novelarchiver/internal/manga"
 )
 
@@ -152,19 +153,25 @@ func main() {
 func waitIdle(ctx context.Context, svc *manga.Service) {
 	last := ""
 	for {
-		a := svc.Activity()
-		if a.Current == nil && len(a.Queue) == 0 {
-			return
-		}
-		if a.Current != nil {
-			if m := fmt.Sprintf("  %s: %s", a.Current.Title, a.Current.Message); m != last {
-				fmt.Fprintln(os.Stderr, m)
-				last = m
+		busy := false
+		for _, j := range svc.Jobs().Snapshot().Jobs {
+			switch j.State {
+			case jobs.Waiting, jobs.Running:
+				busy = true
+				if m := fmt.Sprintf("  %s: %s", j.Title, j.Message); m != last && j.Message != "" {
+					fmt.Fprintln(os.Stderr, m)
+					last = m
+				}
+			default:
+				fmt.Fprintf(os.Stderr, "  %s: %s %s\n", j.Title, j.State, j.Error)
 			}
+		}
+		if !busy {
+			return
 		}
 		select {
 		case <-ctx.Done():
-			svc.CancelAll()
+			svc.Jobs().PauseAll(jobs.ByYou)
 			return
 		case <-time.After(500 * time.Millisecond):
 		}

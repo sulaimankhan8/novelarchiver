@@ -1,10 +1,13 @@
-// Command na is a headless NovelArchiver: it uses the same engine and
+// Command na is a headless InkShelfs: it uses the same engine and
 // library as the desktop app.
 //
 //	go run ./cmd/na inspect <novel-or-chapter-url>
 //	go run ./cmd/na get <url> [-from 1] [-to 10] [-lib DIR]
 //	go run ./cmd/na list [-lib DIR]
 //	go run ./cmd/na test [-site ID] [-optin]   every site: discover, chapter 1, search
+//	go run ./cmd/na narrate <slug> -from 3 [-to 9] [-stats]   listen-mode script for saved chapters
+//	go run ./cmd/na names <slug>                 names the narrator may mispronounce
+//	go run ./cmd/na listen <slug> -from 3 [-to 5] [-voice Miles -system Maeve]   render chapters to audio
 package main
 
 import (
@@ -38,6 +41,11 @@ func main() {
 	noImages := fs.Bool("no-images", false, "skip chapter images")
 	only := fs.String("site", "", "test: only this site id")
 	optIn := fs.Bool("optin", false, "test: also run searches that usually ask for a human check")
+	stats := fs.Bool("stats", false, "narrate: summarise instead of listing segments")
+	voice := fs.String("voice", "Miles", "listen: narrator voice")
+	sysVoice := fs.String("system", "Maeve", "listen: System voice")
+	voiceExe := fs.String("voicehost", filepath.Join("build", "voice", "inkshelfs-voice.exe"), "listen: voice program")
+	model := fs.String("model", defaultPhononDir(), "listen: Phonon model folder")
 	args := os.Args[2:]
 	var url string
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
@@ -50,6 +58,16 @@ func main() {
 
 	store, err := library.Open(*lib)
 	check(err)
+	if cmd == "narrate" || cmd == "names" {
+		need(url)
+		runNarrate(cmd, store, url, *from, *to, *stats)
+		return
+	}
+	if cmd == "listen" {
+		need(url)
+		runListen(ctx, store, url, *from, *to, listenFlags{*voice, *sysVoice, *voiceExe, *model})
+		return
+	}
 	reg, err := sites.Load("")
 	check(err)
 	httpF := fetch.NewHTTP(fetch.Options{})
@@ -84,9 +102,7 @@ func main() {
 		n, err := eng.Discover(ctx, url, status)
 		check(err)
 		a := &archiver.Archiver{Engine: eng, Store: store, Files: httpF, Translator: translate.NewGoogle()}
-		b, err := a.BookFromNovel(n)
-		check(err)
-		err = a.Run(ctx, b, n, archiver.Options{From: *from, To: *to, Concurrency: *workers, SkipImages: *noImages},
+		err = a.Fetch(ctx, n, archiver.Pick{From: *from, To: *to}, archiver.Options{Concurrency: *workers, SkipImages: *noImages},
 			func(ev string, data any) {
 				switch d := data.(type) {
 				case archiver.Progress:
@@ -96,6 +112,8 @@ func main() {
 					fmt.Printf("%s %s\n", ev, j)
 				}
 			})
+		check(err)
+		b, err := store.Load(store.FindByURL(n.URL))
 		check(err)
 		ok, failed, locked, _ := b.Counts()
 		fmt.Printf("saved to %s/%s  ok=%d failed=%d locked=%d\n", store.Root, b.Slug, ok, failed, locked)
@@ -138,7 +156,7 @@ func need(url string) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: na inspect <url> | na dump <url> | na get <url> [-from N] [-to N] [-lib DIR] | na list | na test [-site ID] [-optin]")
+	fmt.Fprintln(os.Stderr, "usage: na inspect <url> | na dump <url> | na get <url> [-from N] [-to N] [-lib DIR] | na list | na test [-site ID] [-optin] | na narrate <slug> -from N [-to N] [-stats] | na names <slug> | na listen <slug> -from N [-to N]")
 	os.Exit(2)
 }
 

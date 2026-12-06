@@ -146,9 +146,11 @@
     link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     arrow: '<path d="M5 12h14M12 5l7 7-7 7"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
+    play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
     back: '<path d="m15 18-6-6 6-6"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+    headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
     refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
     more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
@@ -238,22 +240,21 @@
   }
 
   // ---------------------------------------------------------------- state
-  const DEFAULT_SETTINGS = { theme: 'system', chime: true, notify: true, speed: 'balanced', keepImages: true, revise: 'all', updateOnOpen: false, wifiOnly: true };
+  const DEFAULT_SETTINGS = { theme: 'system', chime: true, notify: true, speed: 'balanced', keepImages: true, updateOnOpen: false, keepUpNew: true, wifiOnly: true, listenChapters: 10, listenMB: 500, listenNarrator: 'Miles', listenSystem: 'Maeve', listenPauses: 'normal', listenEngine: 'auto', listenBoxes: 'auto', listenNotes: 'auto', listenChime: 'subtle', listenCast: 'system', listenSound: 'speaker' };
   const state = {
-    platform: 'desktop',
+    // Known at once, not when the core answers: until then, Settings would
+    // leave out what only phones have (Only on Wi-Fi).
+    platform: window.NovelBridge ? 'android' : 'desktop',
     settings: Object.assign({}, DEFAULT_SETTINGS, store.get('na-settings', {})),
     novels: store.get('na-lib', null) || [],
     loaded: !!store.get('na-lib', null),
     stats: null,
-    activity: { current: null, queue: [], waiting: '' },
-    // A finished download that went cleanly is news for a minute, not a
-    // fixture: ones left over from an earlier session are dropped.
-    results: (store.get('na-results', []) || []).filter((r) => !(isCleanResult(r) && Date.now() - new Date(r.at).getTime() > 60000)),
+    // The job list, for novels and manga (internal/jobs): what's running,
+    // waiting, paused or stuck, and what finished lately.
+    jobs: { jobs: [], finished: [] },
+    opening: null, // a chapter being fetched to read: { slug, number }
     log: [],
     showLog: false,
-    showQueue: false,
-    lastProgressAt: 0,
-    lastStatusAt: 0,
     filter: store.get('na-filter', 'all'),
     kind: store.get('na-kind', 'all'),
     status: 'any',
@@ -464,20 +465,27 @@
     if (route().name === 'novel' && state.novelSlug) loadNovel(state.novelSlug, true);
   }
   async function loadActivity() {
+    try { setJobs(await api('GetJobs')); } catch (e) { /* shown empty */ }
     try {
-      const a = await api('GetActivity');
-      if (a) {
-        state.activity = { current: a.current || null, queue: a.queue || [], waiting: a.waiting || '' };
-        if (a.settings) { state.settings = Object.assign({}, state.settings, a.settings); store.set('na-settings', state.settings); applyTheme(state.settings.theme); }
-      }
-    } catch (e) { /* older core */ }
+      const st = await api('GetSettings');
+      if (st) { state.settings = Object.assign({}, state.settings, st); store.set('na-settings', state.settings); applyTheme(state.settings.theme); }
+    } catch (e) { /* kept as it was */ }
+  }
+  function setJobs(s) {
+    state.jobs = { jobs: (s && s.jobs) || [], finished: (s && s.finished) || [] };
     renderJobsEverywhere();
+  }
+  // The library, soon: several changes in a row make one reload.
+  let libTimer = 0;
+  function reloadSoon() {
+    if (!libTimer) libTimer = setTimeout(() => { libTimer = 0; loadLibrary(); }, 400);
   }
   function novelBySlug(slug) { return state.novels.find((n) => n.slug === slug); }
   function readInfo(n) {
     const total = n.totalChapters || 0;
     const last = n.lastRead || 0;
-    const finished = total > 0 && last >= total;
+    // Read to the end of every chapter that can be read, not just opened.
+    const finished = !!n.finished;
     return {
       started: last > 0, finished, reading: last > 0 && !finished, last, total,
       pct: total ? Math.min(100, Math.round((last / total) * 100)) : 0,
@@ -492,9 +500,7 @@
   }
   const STATUS_LABEL = { ongoing: 'Ongoing', completed: 'Completed', hiatus: 'On hiatus', other: '' };
   function isFresh(n) {
-    if (!n.lastNew || !n.lastNewAt) return false;
-    const at = new Date(n.lastNewAt).getTime();
-    return Date.now() - at < 4 * 86400 * 1000 && (n.lastRead || 0) < n.totalChapters;
+    return (n.newCount || 0) > 0;
   }
 
   // ---------------------------------------------------------------- router
@@ -544,7 +550,22 @@
     else renderLibraryPage(main);
     if (key !== lastRoute) { window.scrollTo(0, kept ? kept.y : 0); lastRoute = key; lastRouteName = r.name; }
   }
-  window.addEventListener('hashchange', render);
+  // How many pages of the app are behind this one, kept with each page in
+  // the browser's history. Back then goes to the page before, and never
+  // adds one.
+  let depth = 0;
+  if (history.state && history.state.naDepth != null) depth = history.state.naDepth;
+  else history.replaceState({ naDepth: 0 }, '');
+  window.addEventListener('hashchange', () => {
+    if (history.state && history.state.naDepth != null) depth = history.state.naDepth;
+    else { depth += 1; history.replaceState({ naDepth: depth }, ''); }
+    render();
+  });
+  function goBackPage() {
+    if (depth > 0) { history.back(); return; }
+    history.replaceState({ naDepth: 0 }, '', '#/');
+    render();
+  }
 
   // ================================================================ LIBRARY
   function renderLibraryPage(main) {
@@ -552,19 +573,16 @@
     if ($('#shelf', main) && $('#intake', main)) {
       renderIntake();
       renderJobs($('#jobs'));
-      if (MG()) window.Manga.paintJobs();
       renderShelf();
       return;
     }
     main.innerHTML = `<div class="wrap stack gap-40">
       <section class="intake" id="intake" aria-labelledby="addH"></section>
       <section class="jobs" id="jobs" aria-label="Downloads" hidden></section>
-      <section class="jobs" id="mjobs" aria-label="Manga downloads" hidden></section>
       <section class="stack" style="gap:20px" id="shelf" aria-labelledby="libH"></section>
     </div>`;
     renderIntake();
     renderJobs($('#jobs'));
-    if (MG()) window.Manga.paintJobs();
     renderShelf();
   }
 
@@ -630,6 +648,7 @@
     const input = $('#novelUrl');
     if (input && input.value !== it.url) input.value = it.url;
     const img = $('#optImages', box); if (img) img.checked = it.images !== false;
+    const ku = $('#optKeepUp', box); if (ku) ku.checked = keepUpFor(it);
     $$('input[name="scope"]', box).forEach((r) => { r.checked = r.value === it.scope; });
     [['rFrom', it.from || 1], ['rTo', it.to || (d && d.totalChapters) || '']].forEach(([id, v]) => { const el = $('#' + id, box); if (el && document.activeElement !== el && el.value !== String(v)) el.value = v; });
   }
@@ -652,11 +671,12 @@
     const it = state.intake;
     const token = ++it.token;
     if (!fromSearch) { it.search = null; it.searchToken = (it.searchToken || 0) + 1; }
-    Object.assign(it, { phase: 'looking', url: fromSearch ? it.url : raw.trim(), lookupUrl: url, fromSearch: !!fromSearch, data: null, err: '', scope: 'all', from: '', to: '', descOpen: false, speed: state.settings.speed, images: state.settings.keepImages });
+    Object.assign(it, { phase: 'looking', url: fromSearch ? it.url : raw.trim(), lookupUrl: url, fromSearch: !!fromSearch, data: null, err: '', scope: 'all', from: '', to: '', descOpen: false, speed: state.settings.speed, images: state.settings.keepImages, keepUp: null });
     renderIntake();
     try {
       const d = await api('DiscoverNovel', url);
       if (token !== it.token) return;
+      if (d && d.checkUrl) { needVerify(d.checkUrl, () => { if (token === it.token) lookup(raw, fromSearch); }, () => { if (token === it.token) { if (fromSearch) closeFound(); else cancelIntake(); } }); return; }
       if (!d || !d.title) throw new Error('No novel found at that link.');
       it.data = d;
       it.lookupUrl = url;
@@ -678,6 +698,21 @@
       renderIntake();
     }
   }
+  // A site wants a human check. Only the person can complete it, in the
+  // site window, which opens when they ask.
+  async function needVerify(url, then, otherwise) {
+    const name = hostOf(url) || 'The site';
+    const yes = await confirmDialog({ title: `${name} wants to check you’re human`, body: 'Complete the check in the site window. InkShelfs continues automatically.', ok: 'Verify', cancel: 'Not now' });
+    if (!yes) { if (otherwise) otherwise(); return; }
+    if (await verifySite(url)) { if (then) then(); } else if (otherwise) otherwise();
+  }
+  async function verifySite(url) {
+    try {
+      const ok = await api('Verify', url);
+      if (ok) toast(`${hostOf(url) || 'The site'} let InkShelfs in.`, { tone: 'ok' });
+      return !!ok;
+    } catch (e) { toast(e.message, { tone: 'bad' }); return false; }
+  }
   function explainLookupError(msg, url) {
     const m = String(msg || '');
     const host = hostOf(url) || 'that site';
@@ -695,9 +730,8 @@
     if (menuState) { closeMenu(); return 'handled'; }
     if (overlayClose) { closeOverlay(); return 'handled'; }
     if (route().name === 'library' && (state.intake.phase !== 'idle' || state.intake.search)) { stepBackIntake(); return 'handled'; }
-    if (route().name === 'read') { location.hash = `#/manga/${encodeURIComponent(route().slug)}`; return 'handled'; }
-    if (route().name !== 'library') { location.hash = '#/'; return 'handled'; }
-    return '';
+    if (route().name !== 'library') { goBackPage(); return 'handled'; }
+    return 'exit'; // leave the app; downloads and listening keep going
   };
   function cancelIntake() {
     state.intake.token++;
@@ -720,6 +754,8 @@
     if (it.phase !== 'idle' && it.search) closeFound();
     else cancelIntake();
   }
+  // On unless only part of the novel was asked for, until it's changed.
+  function keepUpFor(it) { return it.keepUp != null ? it.keepUp : it.scope !== 'range' && state.settings.keepUpNew !== false; }
   function foundCard(d, it) {
     const total = d.totalChapters || 0;
     const crawl = d.tocMode === 'crawl';
@@ -759,6 +795,12 @@
           <button type="button" class="btn btn--primary" data-act="intake-update">${icon('refresh', 16)} Update it</button></div></div>`;
     }
 
+    // The same novel from another site.
+    if (d.owned) {
+      const from = esc(d.owned.site || 'another site');
+      notes.unshift(`<div class="note note--green">${icon('check', 16, 2.5)}<span><strong>${d.owned.match === 'same' ? `You have this one, from ${from}.` : `You may already have this, from ${from}.`}</strong> Downloading it here makes a separate copy. <a href="#/novel/${encodeURIComponent(d.owned.slug)}" data-act="intake-open">Open yours</a></span></div>`);
+    }
+
     const chapterLink = d.inputKind === 'chapter' && (d.inputChapter || 0) > 1;
     const count = intakeCount(d, it);
     let scope = '';
@@ -782,7 +824,7 @@
         scope += `<div class="range">
           <label>From<input class="num" type="number" min="1" inputmode="numeric" id="rFrom" value="${esc(it.from || 1)}"></label>
           <label>To<input class="num" type="number" min="1" inputmode="numeric" id="rTo" value="${esc(it.to || total)}" placeholder="${total}"></label>
-          <span class="tally" id="rTally">${plural(count, 'chapter')} · get the rest later with Check for new</span></div>`;
+          <span class="tally" id="rTally">${plural(count, 'chapter')} · get the rest any time from its page</span></div>`;
       }
     }
     const speed = it.speed || state.settings.speed;
@@ -794,6 +836,9 @@
       <div class="opt-row"><span class="lbl" id="imgL">Images</span>
         <label class="opt-check"><input type="checkbox" class="check" id="optImages" aria-describedby="imgL" ${it.images !== false ? 'checked' : ''}>
         <span>Keep chapter images <span class="muted">(text and [System] boxes are always kept)</span></span></label></div>
+      <div class="opt-row"><span class="lbl" id="kuL">New chapters</span>
+        <label class="opt-check"><input type="checkbox" class="check" id="optKeepUp" aria-describedby="kuL" ${keepUpFor(it) ? 'checked' : ''}>
+        <span>Keep up to date <span class="muted">(download new chapters when they’re found)</span></span></label></div>
     </div>`;
     const label = crawl ? 'Start downloading' : count > 0 ? `Download ${plural(count, 'chapter')}` : 'Nothing to download';
     return `<div class="sheet-scrim" data-key="scrim" data-act="intake-cancel"></div><div class="card found" data-key="found-${it.token}" role="dialog" aria-labelledby="foundT">${head}
@@ -951,7 +996,10 @@
         : `<div class="sresults__head"><h2 class="sresults__h">Nothing found for “${esc(s.query)}”</h2></div>
          ${chips}<div class="note" data-key="empty">${icon('info', 16)}<span>None of the ${plural(searched - failed.length, 'site')} searched list a novel by that name. Check the spelling, or try fewer words, like just the first two.</span></div>`;
     const foot = [];
-    if (failed.length) foot.push(`<div class="note note--amber">${icon('alert', 16)}<span>Couldn’t search ${failed.map((x) => `<b>${esc(x.name)}</b> (${esc(x.error)})`).join(', ')}.</span></div>`);
+    if (failed.length) {
+      foot.push(`<details class="note sfail"><summary>${plural(failed.length, 'site')} couldn’t be searched</summary>${failed.map((x) => `<div class="sfail__row"><span><b>${esc(x.name)}</b>: ${esc(x.error)}</span>
+        <button type="button" class="btn btn--sm" data-act="search-again" data-id="${esc(x.id)}" data-name="${esc(x.name)}" data-url="${esc(x.checkUrl || '')}">${x.checkUrl ? 'Verify' : 'Try again'}</button></div>`).join('')}</details>`);
+    }
     const bs = r.optInSites || [];
     if (bs.length && !busy.length) {
       foot.push(`<div class="sresults__more"><span>${esc(listAnd(bs))} ${bs.length === 1 ? 'isn’t' : 'aren’t'} searched by default because ${bs.length === 1 ? 'its search asks' : 'their search asks'} you to verify you’re human in the site window.</span>
@@ -987,22 +1035,25 @@
   function hitRow({ h, c, ch }, isBest, isBehind) {
     const loading = c && c.state === 'loading';
     const latest = (c && c.state === 'done' && c.latest) || h.latest || '';
-    const slug = (c && c.existingSlug) || h.existingSlug;
+    const own = h.owned || null;
+    const slug = (c && c.existingSlug) || h.existingSlug || (own && own.match === 'same' ? own.slug : '');
+    const exact = !!((c && c.existingSlug) || h.existingSlug);
+    const maybe = !slug && own ? own : null;
     const count = loading
       ? `<span class="srow__n">${spinner(14)} Counting…</span>`
       : `<span class="srow__n${ch.n ? '' : ' is-none'}${isBehind ? ' is-behind' : ''}">${esc(ch.text)}</span>${ch.how ? `<small>${ch.exact ? icon('check', 12, 2.5) + ' ' : ''}${esc(ch.how)}</small>` : ''}`;
     const countBtn = !loading && !(c && c.state === 'done')
       ? `<button type="button" class="btn btn--sm" data-act="search-count" data-url="${esc(h.url)}" title="Read the site’s full chapter list">Count</button>` : '';
     const main = slug
-      ? `<a class="btn btn--sm" href="#/novel/${encodeURIComponent(slug)}" data-act="intake-open">Open</a>`
+      ? `<a class="btn btn--sm btn--primary" href="#/novel/${encodeURIComponent(slug)}" data-act="intake-open">Open</a>`
       : `<button type="button" class="btn btn--sm btn--primary" data-act="search-get" data-url="${esc(h.url)}" aria-label="Download from ${esc(h.siteName)}">${icon('download', 15)} Get</button>`;
     return `<li class="srow${isBest ? ' is-best' : ''}" data-key="r-${esc(h.url)}">
-      <div class="srow__site"><b>${esc(h.siteName)}</b>${h.language && h.language !== 'en' ? `<span class="pill pill--rust" title="Saved in ${esc((LANGS[h.language] || {}).name || h.language)} and translated to English automatically"><span lang="${esc(h.language)}">${esc((LANGS[h.language] || {}).native || h.language)}</span> → EN</span>` : ''}${isBest ? '<span class="pill pill--green">Most chapters</span>' : ''}${slug ? '<span class="pill">In library</span>' : ''}</div>
+      <div class="srow__site"><b>${esc(h.siteName)}</b>${h.language && h.language !== 'en' ? `<span class="pill pill--rust" title="Saved in ${esc((LANGS[h.language] || {}).name || h.language)} and translated to English automatically"><span lang="${esc(h.language)}">${esc((LANGS[h.language] || {}).native || h.language)}</span> → EN</span>` : ''}${isBest ? '<span class="pill pill--green">Most chapters</span>' : ''}${slug ? `<span class="pill pill--green">In library${exact || !own ? '' : ` · from ${esc(own.site)}`}</span>` : maybe ? `<a class="pill" href="#/novel/${encodeURIComponent(maybe.slug)}" data-act="intake-open">You may have this · Open</a>` : ''}</div>
       <div class="srow__count">${count}</div>
       <div class="srow__latest" title="${esc(latest)}">${latest ? 'Latest: ' + esc(latest) : ''}</div>
       <div class="srow__acts">${countBtn}
         <button type="button" class="btn btn--sm" data-act="search-preview" data-url="${esc(h.url)}" aria-label="Preview on ${esc(h.siteName)}" title="Open this page in the site window">Preview ${icon('external', 14)}</button>
-        ${main}</div>
+        ${slug && !exact ? `<button type="button" class="btn btn--sm btn--ghost" data-act="search-get" data-url="${esc(h.url)}" title="Download this site’s copy as well">Separate copy</button>` : ''}${main}</div>
     </li>`;
   }
 
@@ -1020,7 +1071,7 @@
     } else if ((el.id === 'rFrom' || el.id === 'rTo') && state.intake.data) {
       state.intake[el.id === 'rFrom' ? 'from' : 'to'] = el.value;
       const n = intakeCount(state.intake.data, state.intake);
-      const t = $('#rTally'); if (t) t.textContent = `${plural(n, 'chapter')} · get the rest later with Check for new`;
+      const t = $('#rTally'); if (t) t.textContent = `${plural(n, 'chapter')} · get the rest any time from its page`;
       const b = $('[data-act="intake-start"]'); if (b) { b.disabled = n === 0; b.lastChild.textContent = ' ' + (n > 0 ? `Download ${plural(n, 'chapter')}` : 'Nothing to download'); }
     }
   });
@@ -1045,6 +1096,7 @@
     const el = e.target;
     if (el.name === 'scope' && el.closest('#intake')) { state.intake.scope = el.value; renderIntake(); }
     if (el.id === 'optImages') state.intake.images = el.checked;
+    if (el.id === 'optKeepUp') state.intake.keepUp = el.checked;
   });
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#intake')) return;
@@ -1068,14 +1120,15 @@
   async function startIntake() {
     const it = state.intake, d = it.data;
     if (!d) return;
-    const opts = { url: it.lookupUrl || normaliseUrl(it.url), startChapter: 0, endChapter: 0, concurrency: speedWorkers[it.speed || state.settings.speed] || 4, skipImages: it.images === false, fromPasted: false, force: false };
+    const opts = { url: it.lookupUrl || normaliseUrl(it.url), startChapter: 0, endChapter: 0, concurrency: speedWorkers[it.speed || state.settings.speed] || 4, skipImages: it.images === false, fromPasted: false, force: false, keepUp: keepUpFor(it) };
     if (it.scope === 'from') opts.fromPasted = true;
     if (it.scope === 'range') { opts.startChapter = parseInt(it.from, 10) || 1; opts.endChapter = parseInt(it.to, 10) || 0; if (opts.endChapter && opts.endChapter < opts.startChapter) { toast('The last chapter is before the first one.', { tone: 'bad' }); return; } }
     try {
       const r = await api('StartScrape', opts);
       const title = niceTitle(d.title);
       closeFound();
-      if (r && r.status === 'queued') toast(`${title} is queued. It starts after the current download.`);
+      reloadSoon();
+      if (r && r.status === 'queued') toast(`${title} was added. Its download starts when there’s room.`);
       else if (r && r.status === 'running') toast(`${title} is already downloading.`);
       else seeProgress(title);
       loadActivity();
@@ -1097,35 +1150,108 @@
     jobsRaf = { f: requestAnimationFrame(run), t: setTimeout(run, 120) };
   }
 
+  const JOB_DOING = { open: 'Getting a chapter', check: 'Checking', download: 'Downloading', edits: 'Checking for edits' };
+  const jobBtn = (todo, id, label, cls = '') => `<button type="button" class="btn btn--md ${cls}" data-act="job" data-do="${todo}" data-id="${id}">${label}</button>`;
+  function jobHref(j) { return !j.slug ? '#/' : `#/${j.media === 'manga' ? 'manga' : 'novel'}/${encodeURIComponent(j.slug)}`; }
+  function novelJobs(slug) { return state.jobs.jobs.filter((j) => j.media === 'novel' && j.slug === slug); }
+
+  // onlySlug: just this novel's jobs, on its page.
   function renderJobs(box, onlySlug) {
-    const cur = state.activity.current;
-    const queue = state.activity.queue || [];
-    // The novel page only shows what needs you (failures, pauses); a clean
-    // finish is already visible in its chapter list.
-    const results = state.results.filter((r) => !onlySlug || (r.data.slug === onlySlug && !isCleanResult(r)));
-    const showCur = cur && (!onlySlug || cur.slug === onlySlug);
-    const q = onlySlug ? queue.filter((j) => j.slug === onlySlug) : queue;
-    const any = showCur || results.length || q.length;
-    box.hidden = !any;
-    if (!any) { box.innerHTML = ''; return; }
-    const openLog = state.showLog;
-    let html = onlySlug ? '' : `<h2 class="section-h">${cur || q.length ? 'Downloading' : 'Recent downloads'}</h2>`;
-    if (showCur) html += currentCard(cur);
-    else if (onlySlug && q.length) html += `<div class="card job" data-key="q-${q[0].id}"><div class="job__head"><span class="pill">${icon('clock', 12)} Queued</span><span class="muted" style="font-size:13px">Starts after the current download.</span><span class="spacer" style="margin-left:auto"></span><button type="button" class="btn btn--md" data-act="unqueue" data-id="${q[0].id}">Remove from queue</button></div></div>`;
-    html += results.map(resultCard).join('');
-    if (!onlySlug && queue.length) {
-      html += `<div class="upnext"><b>Up next · ${queue.length}</b><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${queue.slice(0, 3).map((j) => esc(niceTitle(j.title)) + (j.kind === 'update' ? ' · update' : j.kind === 'translate' ? ' · translate' : '')).join(' · ')}</span>
-        <button type="button" class="btn btn--link" data-act="toggle-queue" aria-expanded="${state.showQueue}">${state.showQueue ? 'Hide queue' : 'Manage queue'}</button></div>`;
-      if (state.showQueue) {
-        html += `<div class="card queue"><ul>${queue.map((j, i) => `<li><div style="width:28px;flex:none">${coverHTML(j.cover, j.title, '', true)}</div>
-          <span class="q-title"><b>${esc(niceTitle(j.title))}</b><span>${i === 0 ? 'Next' : 'Then'} · ${j.kind === 'update' ? 'update' : j.kind === 'translate' ? 'translate' : 'download'}</span></span>
-          <button type="button" class="icon-btn icon-btn--sm" data-act="unqueue" data-id="${j.id}" aria-label="Remove ${esc(niceTitle(j.title))} from the queue">${icon('x', 15)}</button></li>`).join('')}</ul>
-          <div style="display:flex;justify-content:flex-end;padding:10px 14px;border-top:1px solid var(--line-2)"><button type="button" class="btn btn--md" data-act="stop-all">Stop all</button></div></div>`;
-      }
+    const jobs = onlySlug ? novelJobs(onlySlug) : state.jobs.jobs;
+    // On its own page a clean finish is already visible in the chapter list.
+    const finished = state.jobs.finished.filter((f) => !onlySlug || (f.media === 'novel' && f.slug === onlySlug && (f.kind === 'edits' || (f.data && (f.data.failed || f.data.nextLocked)))));
+    const busy = (j) => j.state === 'running' || j.state === 'waiting';
+    const checks = jobs.filter((j) => j.kind === 'check' && busy(j));
+    const list = jobs.filter((j) => !checks.includes(j));
+    const of = (st) => list.filter((j) => j.state === st);
+    const running = of('running'), waiting = of('waiting'), paused = of('paused');
+    box.hidden = !jobs.length && !finished.length;
+    if (box.hidden) { box.innerHTML = ''; return; }
+    let html = '';
+    if (!onlySlug) {
+      const active = jobs.some(busy);
+      html += `<div class="jobs__head"><h2 class="section-h">${jobs.length ? 'Downloads' : 'Finished'}</h2><span class="spacer" style="margin-left:auto"></span>
+        ${active && list.length > 1 ? jobBtn('pauseAll', 0, 'Pause all', 'btn--ghost') : ''}${paused.length > 1 ? jobBtn('resumeAll', 0, 'Resume all', 'btn--ghost') : ''}
+        ${!jobs.length && finished.length ? jobBtn('clearAll', 0, 'Clear', 'btn--ghost') : ''}</div>`;
     }
+    if (checks.length) {
+      const one = checks.length === 1;
+      html += `<div class="card job job--line" data-key="checks" aria-live="polite">${spinner(16)}<span>${one ? `Checking ${esc(niceTitle(checks[0].title))} for new chapters…` : `Checking ${plural(checks.length, 'book')} for new chapters…`}${one && checks[0].why === 'offline' ? ' Waiting for internet.' : ''}</span>
+        <button type="button" class="btn btn--md" data-act="stop-checks" data-ids="${checks.map((j) => j.id).join(',')}">Stop</button></div>`;
+    }
+    html += of('needs').map(jobCard).join('') + running.map(jobCard).join('');
+    html += (onlySlug || state.showQueue ? waiting : waiting.slice(0, 3)).map((j, i, all) => jobCard(j, i, all.length)).join('');
+    if (!onlySlug && waiting.length > 3) html += `<button type="button" class="btn btn--link" data-act="toggle-queue" data-key="more" aria-expanded="${!!state.showQueue}">${state.showQueue ? 'Show fewer' : `Show ${waiting.length - 3} more waiting`}</button>`;
+    html += paused.map(jobCard).join('') + of('problem').map(jobCard).join('');
+    html += (onlySlug ? finished : finished.slice(0, 3)).map(finishedCard).join('');
     morph(box, html);
     settleJobs(box);
-    if (openLog) { const l = $('.log', box); if (l) l.scrollTop = l.scrollHeight; }
+  }
+  const pillOf = (tone, text, spin) => `<span class="pill${tone ? ` pill--${tone}` : ''}">${spin ? spinner(12, 'currentColor') : '<span class="dot"></span>'} ${text}</span>`;
+  function jobCard(j, i, waitingCount) {
+    const pct = j.total ? Math.max(0, Math.min(100, Math.round((j.done / j.total) * 100))) : 0;
+    const p = j.progress || {};
+    const crawl = p.eta === 'following links…';
+    const count = crawl ? `${plural(j.done, 'chapter')} so far` : j.total ? `${num(j.done)} of ${plural(j.total, j.kind === 'edits' ? 'saved chapter' : 'chapter')}` : '';
+    const bar = (cls) => `<div class="bar ${cls}" data-k="job-${j.id}"><i style="--p:${pct / 100}"></i></div>`;
+    const line = (b, t) => `<div class="job__line job__line--live"><b>${b}</b>${t ? `<span>${t}</span>` : ''}</div>`;
+    const cancel = jobBtn('cancel', j.id, 'Cancel');
+    const pause = jobBtn('pause', j.id, `${icon('pause', 14)} Pause`);
+    const what = { check: 'Check for new chapters', edits: 'Check for edits', open: 'Chapter to read' }[j.kind] || 'Download';
+    const card = (pill, mid, foot) => `<div class="card job" data-key="j-${j.id}" aria-live="polite">${jobHead(j, pill)}${mid}<div class="job__foot"><span class="spacer"></span>${foot}</div></div>`;
+    if (j.state === 'needs') {
+      const site = hostOf(j.checkUrl) || 'The site';
+      return card(pillOf('amber', 'Needs you'), `<div class="note note--amber">${icon('shield', 16)}<span><strong>${esc(site)} wants to check you’re human.</strong> Complete the check, and this continues automatically. It waits for as long as you need.</span></div>`,
+        `${cancel}<button type="button" class="btn btn--primary btn--md" data-act="verify" data-url="${esc(j.checkUrl)}">Verify</button>`);
+    }
+    if (j.state === 'problem') {
+      return card(pillOf('red', 'Problem'), `<div class="note note--red">${icon('alert', 16)}<span>${esc(what)}: ${esc(explainJobError(j.error, j.url))}${j.kind === 'download' ? ' What’s saved so far is kept.' : ''}</span></div>`,
+        `${cancel}${jobBtn('resume', j.id, 'Try again', 'btn--primary')}`);
+    }
+    if (j.state === 'paused') {
+      const why = { storage: 'Storage is full. Free up some space, then resume.', limit: 'Android paused it for today. It continues when you next open the app.', restored: 'It came from your backup.' }[j.why] || 'Everything saved so far is kept.';
+      return card(pillOf('', 'Paused'), line(`${esc(what)} paused`, esc(why)), `${cancel}${jobBtn('resume', j.id, 'Resume', 'btn--primary')}`);
+    }
+    if (j.why === 'wifi') return card(pillOf('', 'Waiting for Wi-Fi'), `${bar('bar--still')}${line(count || esc(what), '“Only on Wi-Fi” is on')}`, `<button type="button" class="btn btn--ghost btn--md" data-act="wifi-setting">Change in Settings</button>${pause}${jobBtn('mobile', j.id, 'Use mobile data once')}`);
+    if (j.state === 'waiting') {
+      const order = i != null && waitingCount > 1 ? `${jobBtn('up', j.id, 'Earlier', 'btn--ghost')}${jobBtn('down', j.id, 'Later', 'btn--ghost')}` : '';
+      return card(pillOf('', j.why === 'offline' ? 'Waiting for internet' : 'Waiting'), line(esc(what), j.why === 'offline' ? 'It continues when you’re back online' : 'Starts when there’s room'), `${order}${cancel}`);
+    }
+    // Running.
+    const speed = j.kind === 'download' && p.speed ? p.speed.replace('ch/s', 'chapters/s') : '';
+    const left = crawl ? '' : eta(p.eta);
+    const found = j.kind === 'edits' ? `${plural(p.scraped || 0, 'edit')} found` : speed;
+    const now = j.message ? trimMsg(j.message) : p.chapterNum ? (/\d/.test(p.chapterTitle || '') ? p.chapterTitle : `Chapter ${num(p.chapterNum)}${p.chapterTitle ? ': ' + p.chapterTitle : ''}`) : 'Starting…';
+    const log = state.showLog ? `<pre class="log" aria-label="Details">${esc(state.log.slice(-200).join('\n') || 'Nothing yet.')}</pre>` : '';
+    return card(pillOf('rust', JOB_DOING[j.kind] || 'Working', true),
+      `${j.total && !crawl ? bar('') : '<div class="bar bar--ind"><i></i></div>'}${line(count || esc(what), [found, left ? left + ' left' : ''].filter(Boolean).join(' · '))}
+        <div class="job__line job__line--now"><span>${esc(now)}</span>${j.failed ? `<span style="color:var(--bad)">${num(j.failed)} failed</span>` : ''}</div>${log}`,
+      `<button type="button" class="btn btn--ghost btn--md" data-act="toggle-log" aria-expanded="${state.showLog}">${state.showLog ? 'Hide details' : 'Details'}</button>${cancel}${pause}`);
+  }
+  // "88", "3, 5 and 9", "7 chapters"
+  function chapterNames(ns) { return ns.length === 1 ? `Chapter ${num(ns[0])}` : ns.length < 5 ? `Chapters ${listAnd(ns.map(num))}` : plural(ns.length, 'chapter'); }
+  function finishedCard(f) {
+    const d = f.data || {};
+    const clear = `<button type="button" class="icon-btn icon-btn--sm" data-act="job" data-do="clear" data-id="${f.id}" aria-label="Clear ${esc(niceTitle(f.title))}">${icon('x', 15)}</button>`;
+    const notes = [];
+    let text;
+    if (f.kind === 'edits') {
+      const edited = d.edited || [], kept = d.kept || [], unread = d.unread || [];
+      text = edited.length ? `${chapterNames(edited)} ${edited.length === 1 ? 'was' : 'were'} edited` : `No edits in ${plural(d.checked || 0, 'chapter')}`;
+      if (kept.length) notes.push(`Kept your copy of ${chapterNames(kept).replace(/^C/, 'c')} because the site’s version looks incomplete.`);
+      if (unread.length) notes.push(`${chapterNames(unread)} couldn’t be read on the site. Your ${unread.length === 1 ? 'copy is' : 'copies are'} kept.`);
+    } else {
+      text = d.found && d.saved ? `${plural(d.saved, 'new chapter')} saved` : `${plural(d.saved || 0, 'chapter')} saved`;
+      if (d.failed) notes.push(`${plural(d.failed, 'chapter')} didn’t download.`);
+      if (d.nextLocked) notes.push('The next chapter is paid on the site.');
+    }
+    const retry = d.failed ? (f.media === 'manga'
+      ? `<button type="button" class="btn btn--md" data-act="retry-manga" data-slug="${esc(f.slug)}">Retry ${num(d.failed)}</button>`
+      : `<button type="button" class="btn btn--md" data-act="retry" data-slug="${esc(f.slug)}">Retry ${num(d.failed)}</button>`) : '';
+    const n = f.media === 'manga' ? null : novelBySlug(f.slug);
+    return `<div class="card job job--done" data-key="f-${f.id}"><div class="job__head"><div class="job__thumb">${coverHTML((n && n.cover) || f.cover || '', f.title, n && n.author, true)}</div>
+      <div class="job__name"><b>${esc(niceTitle(f.title))}</b><span>${d.failed ? icon('alert', 12, 2.4) : icon('check', 12, 2.5)} ${esc(text)} · ${esc(ago(f.at) || 'just now')}</span></div>
+      ${retry}<a class="btn btn--md" href="${jobHref(f)}">Open</a>${clear}</div>${notes.length ? `<div class="note">${icon('info', 16)}<span>${esc(notes.join(' '))}</span></div>` : ''}</div>`;
   }
   // Cards are patched in place on every event, so the entrance plays only
   // the first time a card appears and the bar slides with its transition.
@@ -1139,70 +1265,11 @@
   }
 
   function jobHead(item, pill) {
-    const n = novelBySlug(item.slug);
+    const n = item.media === 'manga' ? null : novelBySlug(item.slug);
     const cover = (n && n.cover) || item.cover || '';
-    const site = n ? n.site : hostOf(item.url);
+    const site = n ? n.site : item.media === 'manga' ? 'Manga' : hostOf(item.url);
     return `<div class="job__head"><div class="job__thumb">${coverHTML(cover, item.title, n && n.author, true)}</div>
-      <div class="job__name"><b>${esc(niceTitle(item.title) || 'Novel')}</b><span>${esc(site || '')}</span></div>${pill}</div>`;
-  }
-  function currentCard(cur) {
-    const p = cur.progress;
-    const waitingWifi = state.activity.waiting === 'wifi';
-    const isUpdate = cur.kind === 'update';
-    let pill, bar, line = '', notice = '', foot = '';
-    const pctNum = p && p.total ? Math.max(0, Math.min(100, p.percentage || Math.round((p.current / p.total) * 100))) : 0;
-    const crawlMode = p && p.eta === 'following links…';
-    const logBtn = `<button type="button" class="btn btn--ghost btn--md spacer" data-act="toggle-log" aria-expanded="${state.showLog}" style="color:var(--muted);padding:0 6px">${state.showLog ? 'Hide log' : 'Show log'} ${icon('down', 14)}</button>`;
-    const stop = `<button type="button" class="btn btn--md" data-act="stop">${icon('pause', 14)} ${isUpdate ? 'Stop' : 'Pause'}</button>`;
-    if (cur.challenge) {
-      pill = `<span class="pill pill--amber"><span class="dot"></span>Needs you</span>`;
-      bar = `<div class="bar bar--still"><i style="--p:${(pctNum) / 100}"></i></div>`;
-      line = `<div class="job__line"><b>${p ? `Waiting at chapter ${num((p.current || 0) + 1)}` : 'Waiting for you'}</b><span>${p ? num(p.current) + ' saved so far' : ''}</span></div>`;
-      notice = `<div class="note note--amber">${icon('shield', 16)}<span><strong>${esc(hostOf(siteUrl(cur.challenge)) || cur.challenge)} wants to check you’re a person.</strong> Tick the box in the site window and the download continues by itself.</span></div>`;
-      foot = `${logBtn}<button type="button" class="btn btn--md" data-act="stop">Cancel</button><button type="button" class="btn btn--primary btn--md" data-act="site-window" data-url="${esc(siteUrl(cur.challenge))}">Open site window ${icon('external', 14)}</button>`;
-    } else if (waitingWifi) {
-      pill = `<span class="pill"><span class="dot"></span>Waiting for Wi-Fi</span>`;
-      bar = `<div class="bar bar--still"><i style="--p:${(pctNum) / 100}"></i></div>`;
-      line = `<div class="job__line"><b>${p ? `Paused at ${num(p.current)} of ${num(p.total)}` : 'Paused'}</b><span>Continues on Wi-Fi</span></div>`;
-      notice = `<div class="note">${icon('wifi', 16)}<span>“Only on Wi-Fi” is on in Settings, and you’re on mobile data.</span></div>`;
-      foot = `${logBtn}${stop}`;
-    } else if (!p || cur.phase === 'finding') {
-      const tr = cur.kind === 'translate';
-      pill = `<span class="pill">${spinner(12, 'currentColor')} ${tr ? 'Translating' : isUpdate ? 'Checking' : 'Finding chapters'}</span>`;
-      bar = `<div class="bar bar--ind"><i></i></div>`;
-      line = `<div class="job__line"><b>${tr ? 'Translating the title and chapter names' : isUpdate ? 'Checking details, poster and chapter list' : 'Reading the table of contents'}</b><span>${esc(trimMsg(cur.message))}</span></div>`;
-      foot = `${logBtn}<button type="button" class="btn btn--md" data-act="stop">Cancel</button>`;
-    } else if (p.stage === 'translating') {
-      pill = `<span class="pill pill--rust">${spinner(12, 'currentColor')} Translating</span>`;
-      bar = `<div class="bar" data-k="job-${cur.id}"><i style="--p:${(pctNum) / 100}"></i></div>`;
-      const statusNewer = state.lastStatusAt > state.lastProgressAt && cur.message;
-      line = `<div class="job__line job__line--live"><b>Translated ${num(p.scraped || 0)} of ${plural(p.total, 'chapter')}</b><span>Google Translate${p.failed ? ` · <span style="color:var(--bad)">${num(p.failed)} failed</span>` : ''}</span></div>
-        <div class="job__line job__line--now"><span${statusNewer ? ' class="is-status"' : ''}>${esc(statusNewer ? trimMsg(cur.message) : p.chapterTitle ? `Chapter ${num(p.chapterNum)}: ${p.chapterTitle}` : 'Starting…')}</span></div>`;
-      foot = `${logBtn}${stop}`;
-    } else if (cur.phase === 'revising' || p.stage === 'revising') {
-      pill = `<span class="pill pill--rust">${spinner(12, 'currentColor')} Checking</span>`;
-      bar = `<div class="bar" data-k="job-${cur.id}"><i style="--p:${(pctNum) / 100}"></i></div>`;
-      line = `<div class="job__line job__line--live"><b>Checked ${num(p.current)} of ${num(p.total)} saved chapters</b><span>${plural(p.scraped || 0, 'revision')} so far${eta(p.eta) ? ' · ' + eta(p.eta) + ' left' : ''}</span></div>`;
-      notice = `<div class="note">${icon('info', 16)}<span>Only chapters whose text changed are replaced. Your place in the book stays where it is.</span></div>`;
-      foot = `${logBtn}<button type="button" class="btn btn--md" data-act="stop">Stop checking</button><a class="btn btn--primary btn--md" href="#/novel/${encodeURIComponent(cur.slug)}">Open novel</a>`;
-    } else {
-      pill = `<span class="pill pill--rust">${spinner(12, 'currentColor')} ${isUpdate ? 'Updating' : 'Downloading'}</span>`;
-      bar = crawlMode ? `<div class="bar bar--ind"><i></i></div>` : `<div class="bar" data-k="job-${cur.id}"><i style="--p:${(pctNum) / 100}"></i></div>`;
-      const speed = (p.speed || '').replace('ch/s', 'chapters/s');
-      const left = eta(p.eta);
-      line = crawlMode
-        ? `<div class="job__line job__line--live"><b>${plural(p.current, 'chapter')} saved</b><span>Following “Next” links · ${esc(speed)}</span></div>`
-        : `<div class="job__line job__line--live"><b>${num(p.current)} of ${plural(p.total, 'chapter')}</b><span>${esc(speed)}${left ? ' · ' + left + ' left' : ''}</span></div>`;
-      // One line that always exists: the last saved chapter, or a status
-      // newer than it (site busy, retrying…). A separate note that came and
-      // went made the card, and everything under it, jump.
-      const statusNewer = state.lastStatusAt > state.lastProgressAt && cur.message;
-      const now = statusNewer ? trimMsg(cur.message) : p.chapterNum ? `Saved chapter ${num(p.chapterNum)}${p.chapterTitle ? ': ' + p.chapterTitle : ''}` : 'Starting…';
-      line += `<div class="job__line job__line--now"><span${statusNewer ? ' class="is-status"' : ''}>${esc(now)}</span>${p.failed ? `<span style="color:var(--bad)">${num(p.failed)} failed</span>` : ''}</div>`;
-      foot = `${logBtn}${stop}`;
-    }
-    const log = state.showLog ? `<pre class="log" aria-label="Download log">${esc(state.log.slice(-200).join('\n') || 'Nothing logged yet.')}</pre>` : '';
-    return `<div class="card job" data-key="cur-${cur.id}" aria-live="polite">${jobHead(cur, pill)}${bar}${line}${notice}${log}<div class="job__foot">${foot}</div></div>`;
+      <div class="job__name"><b>${item.slug ? `<a href="${jobHref(item)}">${esc(niceTitle(item.title))}</a>` : esc(niceTitle(item.title) || 'Novel')}</b><span>${esc(site || '')}</span></div>${pill}</div>`;
   }
   function cap(m) { m = String(m || ''); return m.charAt(0).toUpperCase() + m.slice(1); }
   // Turn engine errors into something a reader can act on. Raw links are
@@ -1222,122 +1289,19 @@
   }
   function trimMsg(m) { m = String(m || ''); return m.length > 140 ? m.slice(0, 137) + '…' : m; }
 
-  function resultCard(r) {
-    const d = r.data;
-    const n = novelBySlug(d.slug);
-    const dismiss = `<button type="button" class="btn btn--md" data-act="dismiss" data-rid="${r.id}">Dismiss</button>`;
-    const readHref = (ch) => `/library/${encodeURIComponent(d.slug)}/${ch || ''}`;
-    if (r.type === 'error') {
-      const upd = d.kind === 'update';
-      const head = jobHead(d, `<span class="pill pill--red"><span class="dot"></span>${upd ? 'Update failed' : 'Stopped'}</span>`);
-      let saved = '';
-      if (upd) saved = `<div class="job__line"><b>Couldn’t update</b><span>${d.total ? `${num(d.ok)} of ${plural(d.total, 'chapter')} are saved and readable` : ''}</span></div>`;
-      else if (d.total) saved = `<div class="job__line"><b>Stopped at ${num(d.ok || 0)} of ${num(d.total)}</b><span>${d.ok ? `${plural(d.ok, 'chapter')} ${d.ok === 1 ? 'is' : 'are'} saved` : ''}</span></div>`;
-      return `<div class="card job" data-key="r-${r.id}">${head}${d.total && !upd ? `<div class="bar bar--bad"><i style="--p:${(Math.round(((d.ok || 0) / d.total) * 100)) / 100}"></i></div>` : ''}${saved}
-        <div class="note note--red">${icon('alert', 16)}<span>${esc(explainJobError(d.message, d.url))}</span></div>
-        <div class="job__foot"><span class="spacer"></span>${dismiss}<button type="button" class="btn btn--primary btn--md" data-act="resume" data-rid="${r.id}">Try again</button></div></div>`;
-    }
-    if (r.type === 'stopped') {
-      const head = jobHead(d, `<span class="pill"><span class="dot"></span>Paused</span>`);
-      return `<div class="card job" data-key="r-${r.id}">${head}${d.total ? `<div class="bar bar--still"><i style="--p:${(Math.round(((d.ok || 0) / d.total) * 100)) / 100}"></i></div>` : ''}
-        <div class="job__line"><b>${d.kind === 'update' ? 'Update paused' : d.total ? `Paused at ${num(d.ok)} of ${num(d.total)}` : 'Paused'}</b><span>${d.kind === 'update' && d.total ? `${num(d.ok)} of ${plural(d.total, 'chapter')} saved and readable` : 'Everything so far is saved and readable'}</span></div>
-        <div class="job__foot"><span class="spacer"></span>${dismiss}<button type="button" class="btn btn--primary btn--md" data-act="resume" data-rid="${r.id}">Resume</button></div></div>`;
-    }
-    // done
-    const gaps = (d.failed || 0) + (d.locked || 0);
-    if (d.kind === 'update') {
-      const rows = [];
-      const nw = d.newChapters || [];
-      const chList = (ns) => (ns.length === 1 ? `Chapter ${num(ns[0])}` : `${plural(ns.length, 'chapter')} · ${listNums(ns)}`);
-      if (nw.length) rows.push(['NEW', 'var(--ok)', chList(nw), `<a class="btn btn--link" href="${readHref(nw[0])}">Read</a>`]);
-      if ((d.revised || []).length) rows.push(['REVISED', 'var(--accent)', chList(d.revised), `<a class="btn btn--link" href="#/novel/${encodeURIComponent(d.slug)}">Show</a>`]);
-      if (d.coverChanged) rows.push(['POSTER', 'var(--ink-3)', 'New poster from the site', '']);
-      if ((d.details || []).length) rows.push(['DETAILS', 'var(--ink-3)', detailText(d), '']);
-      if (d.added) rows.push(['ADDED', 'var(--ok)', `${plural(d.added, 'chapter')} that ${d.added === 1 ? 'wasn’t' : 'weren’t'} saved yet`, '']);
-      if (d.fixed) rows.push(['FIXED', 'var(--ink-3)', `${plural(d.fixed, 'chapter')} that failed last time`, '']);
-      if (d.failed) rows.push(['FAILED', 'var(--bad)', `${plural(d.failed, 'chapter')} didn’t download`, `<button type="button" class="btn btn--link" data-act="retry" data-slug="${esc(d.slug)}">Retry</button>`]);
-      if (rows.length && d.checked && !(d.revised || []).length) rows.push(['CHECKED', 'var(--ink-3)', `${plural(d.checked, 'saved chapter')}, none changed on the site`, '']);
-      if (!rows.length) {
-        const checked = d.checked ? `all ${num(d.checked)} saved chapters` : `the chapter list`;
-        return `<div class="card job" data-key="r-${r.id}"><div class="job__head"><div class="job__thumb">${coverHTML((n && n.cover) || '', d.title, n && n.author, true)}</div>
-          <div class="job__name"><b>Nothing new for ${esc(niceTitle(d.title))}</b><span>Checked details, poster and ${checked} · just now</span></div>
-          <button type="button" class="icon-btn icon-btn--sm" data-act="dismiss" data-rid="${r.id}" aria-label="Dismiss">${icon('x', 15)}</button></div></div>`;
-      }
-      const pill = `<span class="pill pill--green"><span class="dot"></span>Updated</span>`;
-      return `<div class="card job" data-key="r-${r.id}">${jobHead(d, pill)}<div class="job__line"><span>Updated ${ago(r.at)} · ${took(d.seconds)}</span></div>
-        <ul class="receipt">${rows.map(([t, c, txt, act]) => `<li><span class="tag" style="color:${c}">${t}</span><span class="txt">${txt}</span>${act}</li>`).join('')}</ul>
-        <div class="job__foot"><span class="spacer"></span>${dismiss}${nw.length ? `<a class="btn btn--primary btn--md" href="${readHref(nw[0])}">Read Ch. ${num(nw[0])}</a>` : `<a class="btn btn--primary btn--md" href="#/novel/${encodeURIComponent(d.slug)}">Open novel</a>`}</div></div>`;
-    }
-    if (!gaps) {
-      // One line: what finished, and the way in.
-      const first = n && n.lastRead ? n.lastRead : '';
-      return `<div class="card job job--done" data-key="r-${r.id}"><div class="job__head"><div class="job__thumb">${coverHTML((n && n.cover) || d.cover || '', d.title, n && n.author, true)}</div>
-        <div class="job__name"><b>${esc(niceTitle(d.title))}</b><span>${icon('check', 12, 2.5)} ${d.kind === 'translate' ? `${plural(d.translated || 0, 'chapter')} translated${d.untranslated ? ` · ${num(d.untranslated)} still to do` : ''}` : `${plural(d.ok, 'chapter')} saved · ${mb(d.sizeBytes)}`}</span></div>
-        <a class="btn btn--md" href="${readHref(first)}">${first ? 'Continue' : 'Read'}</a>
-        <button type="button" class="icon-btn icon-btn--sm" data-act="dismiss" data-rid="${r.id}" aria-label="Dismiss">${icon('x', 15)}</button></div></div>`;
-    }
-    const pill = `<span class="pill pill--amber"><span class="dot"></span>Done with gaps</span>`;
-    const headline = gaps ? `${num(d.ok)} of ${plural(d.total, 'chapter')} saved` : `${plural(d.ok, 'chapter')} saved`;
-    const sub = gaps ? 'You can start reading now' : `${mb(d.sizeBytes)} · ${took(d.seconds)}`;
-    const gapNote = gaps ? `<div class="note note--red">${icon('alert', 16)}<span>${[d.failed ? `${plural(d.failed, 'chapter')} didn’t download.` : '', d.locked ? `${plural(d.locked, 'paid chapter')} ${d.locked === 1 ? 'was' : 'were'} skipped; ${d.locked === 1 ? 'it stays' : 'they stay'} locked on the site.` : ''].filter(Boolean).join(' ')}</span></div>` : '';
-    const first = n && n.lastRead ? n.lastRead : '';
-    const read = `<a class="btn ${d.failed ? '' : 'btn--primary '}btn--md" href="${readHref(first)}">${first ? 'Continue' : 'Start reading'}</a>`;
-    return `<div class="card job" data-key="r-${r.id}">${jobHead(d, pill)}<div class="bar bar--ok"><i style="--p:${(d.total ? Math.round((d.ok / d.total) * 100) : 100) / 100}"></i></div>
-      <div class="job__line"><b>${headline}</b><span>${sub}</span></div>${gapNote}
-      <div class="job__foot"><span class="spacer"></span>${dismiss}${d.failed ? `${read}<button type="button" class="btn btn--primary btn--md" data-act="retry" data-slug="${esc(d.slug)}">Retry ${num(d.failed)}</button>` : `<button type="button" class="btn btn--md" data-act="epub" data-slug="${esc(d.slug)}">Export EPUB</button>${read}`}</div></div>`;
-  }
-  function detailText(d) {
-    const parts = (d.details || []).map((k) => (k === 'status' && d.status ? `status is now ${d.status}` : `${k} updated`));
-    return cap(parts.join(', '));
-  }
-  function addResult(type, data) {
-    if (type === 'done' && (data.catchUp || data.auto) && isEmptyUpdate(data)) return;
-    const r = { id: Date.now() + Math.random().toString(36).slice(2, 6), type, data, at: new Date().toISOString() };
-    state.results = [r].concat(state.results.filter((x) => !(x.data.slug && x.data.slug === data.slug))).slice(0, 6);
-    store.set('na-results', state.results);
-    const clean = type === 'done' && !(data.failed || data.locked) && (data.kind !== 'update' || isEmptyUpdate(data));
-    if (clean) setTimeout(() => dismissResult(r.id), 10000);
-  }
-  function isCleanResult(r) {
-    const d = (r && r.data) || {};
-    return r && r.type === 'done' && !(d.failed || d.locked) && (d.kind !== 'update' || isEmptyUpdate(d));
-  }
-  function isEmptyUpdate(d) { return !(d.newChapters || []).length && !(d.revised || []).length && !d.coverChanged && !(d.details || []).length && !d.fixed && !d.added && !d.failed; }
-  function dismissResult(id) {
-    const before = state.results.length;
-    state.results = state.results.filter((r) => r.id !== id);
-    if (state.results.length === before) return;
-    store.set('na-results', state.results);
-    // The last card takes its section (and the "Recent downloads" heading)
-    // with it.
-    const els = $$(`.job[data-key="r-${id}"]`).filter((el) => el.offsetHeight)
-      .map((el) => ($$('.job', el.parentElement).length === 1 && el.parentElement.classList.contains('jobs') ? el.parentElement : el));
-    if (!els.length || window.matchMedia('(prefers-reduced-motion: reduce)').matches || !els[0].animate) { renderJobsEverywhere(); return; }
-    let left = els.length;
-    els.forEach((el) => fold(el).then(() => { if (--left === 0) renderJobsEverywhere(); }));
-  }
-  // Collapse an element's height (and the gap after it) to nothing.
-  function fold(el) {
-    const h = el.offsetHeight;
-    const gap = el.nextElementSibling ? parseFloat(getComputedStyle(el.parentElement).rowGap) || 0 : 0;
-    el.style.overflow = 'hidden';
-    return el.animate([{ height: h + 'px', opacity: 1, marginBottom: '0px' }, { height: '0px', opacity: 0, paddingTop: '0px', paddingBottom: '0px', borderTopWidth: '0px', borderBottomWidth: '0px', marginBottom: -gap + 'px' }],
-      { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }).finished.catch(() => {}).then(() => { el.style.overflow = ''; el.getAnimations().forEach((a) => a.cancel()); });
-  }
-
   // ---------------------------------------------------------------- shelf
   function badgeFor(n) {
-    const cur = state.activity.current;
-    if (cur && cur.slug === n.slug) {
-      if (cur.challenge) return `<span class="book__badge book__badge--amber"><span class="dot" style="background:#8A5A00"></span>Needs you</span>`;
-      const p = cur.progress;
-      if (cur.phase === 'revising') return `<span class="book__badge"><span class="dot"></span>Checking ${p ? p.percentage + '%' : ''}</span>`;
-      if (!p || cur.phase === 'finding') return `<span class="book__badge">${spinner(11, '#E0794F')} ${cur.kind === 'update' ? 'Checking' : 'Finding chapters'}</span>`;
-      return `<span class="book__badge"><span class="dot"></span>${cur.kind === 'update' ? 'Updating' : 'Downloading'} ${p.percentage || 0}%</span>`;
-    }
-    if ((state.activity.queue || []).some((j) => j.slug === n.slug)) return `<span class="book__badge"><span class="dot" style="background:#B5AC9E"></span>Queued</span>`;
+    // One status, the most pressing first.
+    const js = novelJobs(n.slug);
+    const has = (f) => js.find(f);
+    if (has((j) => j.state === 'needs')) return `<span class="book__badge book__badge--amber"><span class="dot" style="background:#8A5A00"></span>Needs you</span>`;
+    if (has((j) => j.state === 'problem')) return `<span class="book__badge book__badge--red">${icon('alert', 12, 2.4)} Problem</span>`;
+    const run = has((j) => j.state === 'running');
+    if (run && !n.failedCount) return run.kind === 'download' && run.total ? `<span class="book__badge"><span class="dot"></span>Downloading ${Math.round((run.done / run.total) * 100)}%</span>` : `<span class="book__badge">${spinner(11, '#E0794F')} ${run.kind === 'download' || run.kind === 'open' ? 'Downloading' : 'Checking'}</span>`;
+    const idle = !n.failedCount && has((j) => j.state === 'waiting' || j.state === 'paused');
+    if (idle) return `<span class="book__badge"><span class="dot" style="background:#B5AC9E"></span>${idle.state === 'paused' ? 'Paused' : 'Waiting'}</span>`;
     if (n.failedCount) return `<span class="book__badge book__badge--red">${icon('alert', 12, 2.4)} ${num(n.failedCount)} failed</span>`;
-    if (isFresh(n)) return `<span class="book__badge book__badge--green"><span class="dot" style="background:#2F6B3F"></span>${plural(n.lastNew, 'new chapter')}</span>`;
+    if (isFresh(n)) return `<span class="book__badge book__badge--green"><span class="dot" style="background:#2F6B3F"></span>${plural(n.newCount, 'new chapter')}</span>`;
     return '';
   }
   function updateBadges() {
@@ -1450,7 +1414,54 @@
         <div class="lib-head__sel">${hasStatus ? `<label>Status <select class="select" id="statusSel">${[['any', 'Any'], ['ongoing', 'Ongoing'], ['completed', 'Completed'], ['hiatus', 'On hiatus']].map(([v, l]) => `<option value="${v}" ${state.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : ''}
         <label>Sort <select class="select" id="sortSel">${[['read', 'Last read'], ['added', 'Recently added'], ['title', 'Title'], ['chapters', 'Most chapters']].map(([v, l]) => `<option value="${v}" ${state.sort === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
       </div>
+      <div id="listenStrip">${listenStrip()}</div>
       <div class="chips" role="group" aria-label="Filter library">${chips}</div>${grid}`);
+  }
+
+  // "Continue listening": the book last listened to. On Android, while the
+  // app is reading a chapter aloud (in its media service), it's a small
+  // player instead, kept current by the player's state pushes.
+  function listenStrip() {
+    if (!state.canListen) return '';
+    const ns = state.nowListening;
+    if (ns && ns.active) {
+      const n = novelBySlug(ns.slug);
+      const title = n ? niceTitle(n.title) : ns.book || '';
+      const pct = ns.total ? Math.min(1, ns.ms / ns.total) : 0;
+      const on = !!ns.want;
+      return `<div class="listen-strip" role="region" aria-label="Now listening">
+        <a class="listen-strip__cover" href="/library/${encodeURIComponent(ns.slug)}/${ns.ch}" aria-hidden="true" tabindex="-1">${n ? coverHTML(n.cover, n.title, n.author, true) : ''}</a>
+        <span class="listen-strip__txt"><b>${esc(title)}</b><span>Ch. ${num(ns.ch)} · ${esc(ns.title || '')}</span>
+          <span class="bar bar--thin" aria-hidden="true"><i style="--p:${pct}"></i></span></span>
+        <button type="button" class="btn btn--md listen-strip__play" data-act="ls-toggle" aria-label="${on ? 'Pause' : 'Play'}">${icon(on ? 'pause' : 'play', 16)}</button>
+        <a class="btn btn--md" href="/library/${encodeURIComponent(ns.slug)}/${ns.ch}">Open</a>
+      </div>`;
+    }
+    const t = (x) => (x ? new Date(x).getTime() || 0 : 0);
+    const n = state.novels.filter((x) => t(x.listenedAt) > 0 && x.lastRead)
+      .sort((a, b) => t(b.listenedAt) - t(a.listenedAt))[0];
+    if (!n || Date.now() - t(n.listenedAt) > 30 * 86400 * 1000 || store.get('na-ls-hide') === n.listenedAt) return '';
+    return `<div class="listen-strip" role="region" aria-label="Continue listening">
+      <a class="listen-strip__cover" href="#/novel/${encodeURIComponent(n.slug)}" aria-hidden="true" tabindex="-1">${coverHTML(n.cover, n.title, n.author, true)}</a>
+      <span class="listen-strip__txt"><b>${esc(niceTitle(n.title))}</b><span>Continue listening · Ch. ${num(n.lastRead)}</span></span>
+      <a class="btn btn--primary btn--md" href="/library/${encodeURIComponent(n.slug)}/${n.lastRead}?listen=1">${icon('headphones', 15)} Listen</a>
+      <button type="button" class="btn btn--ghost btn--md listen-strip__x" data-act="ls-hide" data-at="${esc(n.listenedAt)}" aria-label="Hide">${icon('x', 15)}</button>
+    </div>`;
+  }
+  function paintListenStrip() {
+    const box = $('#listenStrip');
+    if (!box) return;
+    const h = listenStrip();
+    if (box.innerHTML !== h) box.innerHTML = h;
+  }
+  if (window.NovelBridge && typeof window.NovelBridge.listenState === 'function') {
+    try { state.nowListening = JSON.parse(window.NovelBridge.listenState()); } catch (e) { state.nowListening = null; }
+    window.__inkListen = (st) => {
+      const was = state.nowListening;
+      state.nowListening = st;
+      // Pushes come twice a second while playing: repaint only what changed.
+      if (!was || !st || was.active !== st.active || was.want !== st.want || was.ch !== st.ch || Math.abs((was.ms || 0) - (st.ms || 0)) > 4000) paintListenStrip();
+    };
   }
   document.addEventListener('change', (e) => {
     const t = e.target;
@@ -1476,6 +1487,9 @@
       { label: 'Check for new', fn: () => updateNovel(slug) },
       { label: 'Export EPUB', fn: () => exportEpub(slug) },
     ];
+    if (state.canListen && n.cleanCount) {
+      items.splice(1, 0, { label: 'Listen', fn: () => { location.href = `/library/${encodeURIComponent(slug)}/${n.lastRead || ''}?listen=1`; } });
+    }
     if (n.url) items.push({ label: 'Open original page', fn: () => openExternal(n.url) });
     items.push('sep', { label: 'Remove…', danger: true, fn: () => removeNovel(slug) });
     openMenu(anchor, items);
@@ -1483,14 +1497,31 @@
 
   // ---------------------------------------------------------------- actions
   async function updateNovel(slug) {
-    try {
-      const r = await api('UpdateNovel', slug).catch(() => api('RetryNovel', slug));
-      const n = novelBySlug(slug);
-      if (r && r.status === 'queued') toast(`${n ? niceTitle(n.title) : 'Update'} is queued.`);
-      else if (r && r.status === 'running') toast(`${n ? niceTitle(n.title) : 'It'} is already updating.`);
-      loadActivity();
-    } catch (e) { toast(e.message, { tone: 'bad' }); }
+    try { await api('UpdateNovel', slug); } catch (e) { toast(e.message, { tone: 'bad' }); }
   }
+  // What a check of one novel found, in one message.
+  function checkedMessage(d) {
+    const title = niceTitle(d.title);
+    const open = { label: 'Open', fn: () => { location.hash = `#/novel/${encodeURIComponent(d.slug)}`; } };
+    if (d.error) return toast(`${title}: ${d.error} Your saved chapters are fine.`, { tone: 'bad', timeout: 10000, action: { label: 'Try again', fn: () => updateNovel(d.slug) } });
+    const fresh = d.new || [];
+    const free = fresh.length - (d.newLocked || 0);
+    const parts = [];
+    if (free > 0) parts.push(`${plural(free, 'new chapter')}${free > 1 ? ` (${num(fresh[0])}–${num(fresh[fresh.length - 1])})` : ` (${num(fresh[0])})`}`);
+    if (d.newLocked) parts.push(`${plural(d.newLocked, 'new chapter')} paid on ${d.site}`);
+    if (d.freed) parts.push(`${plural(d.freed, 'chapter')} ${d.freed === 1 ? 'is' : 'are'} now free`);
+    if (d.more) parts.push(d.locked ? `the next chapter is paid on ${d.site}` : 'more chapters are available');
+    if (!parts.length) return toast(`${title} is up to date.`);
+    const want = !d.keepUp && (free > 0 || d.freed || (d.more && !d.locked));
+    return toast(`${title}: ${parts.join(', ')}.`, { tone: 'ok', timeout: 10000, action: want ? { label: 'Download', fn: () => downloadFound(d) } : open });
+  }
+  // The chapters a check found, for a novel that isn't kept up to date.
+  function downloadFound(d) {
+    const fresh = d.new || [];
+    const pick = fresh.length ? { from: fresh[0], to: d.more ? 0 : fresh[fresh.length - 1] } : d.more ? { next: 10000, from: lastNumber(d.slug) + 1 } : {};
+    api('DownloadChapters', d.slug, pick).catch((e) => toast(e.message, { tone: 'bad' }));
+  }
+  function lastNumber(slug) { const n = novelBySlug(slug); return (n && n.totalChapters) || 0; }
   // Only the chapters that aren't saved; no pass over the whole novel.
   async function translateNovel(slug) {
     try {
@@ -1506,70 +1537,65 @@
   }
   async function retryMissing(slug) {
     try {
-      const r = await api('RetryMissing', slug).catch(() => api('UpdateNovel', slug));
+      const r = await api('RetryMissing', slug);
       const n = novelBySlug(slug);
       if (r && r.status === 'queued') toast(`${n ? niceTitle(n.title) : 'Retry'} is queued.`);
       else if (r && r.status === 'running') toast(`${n ? niceTitle(n.title) : 'It'} is already downloading.`);
       loadActivity();
     } catch (e) { toast(e.message, { tone: 'bad' }); }
   }
-  // "Get new chapters": every ongoing novel is checked, and only chapters
-  // that came out since last time are downloaded. One summary at the end
-  // instead of a card and a notification per novel.
-  const catchState = { checked: 0, novels: 0, chapters: 0 };
+  // "Check all": every book that isn't completed is checked, and one
+  // message says what was found.
+  const batch = { on: false, done: 0, books: 0, chapters: 0, failed: [] };
   async function catchUp() {
-    const mangaN = MG() ? await window.Manga.checkAll(true) : 0;
-    const andManga = mangaN ? ` and ${plural(mangaN, 'manga series', 'manga series')}` : '';
+    const mangaN = MG() ? await window.Manga.checkAll(false) : 0;
     try {
       const r = await api('CatchUp');
-      const n = (r && r.queued) || 0;
-      if (!n && mangaN) toast(`Checking ${plural(mangaN, 'manga series', 'manga series')} for new chapters.`);
-      else if (!n) toast(r && r.skipped ? 'All your novels are completed, so there’s nothing to check.' : 'Everything is already being checked.');
-      else toast(`Checking ${plural(n, 'ongoing novel')}${andManga} for new chapters.`);
-      loadActivity();
-    } catch (e) {
-      // Older core: fall back to the full update.
-      if (/isn't available/.test(e.message)) updateAll(); else toast(e.message, { tone: 'bad' });
-    }
-  }
-  function catchUpDone(d) {
-    const nw = (d.newChapters || []).length;
-    catchState.checked++;
-    if (nw) { catchState.novels++; catchState.chapters += nw; }
-  }
-  function catchUpSummary() {
-    if (!catchState.checked) return;
-    const { checked, novels, chapters } = catchState;
-    catchState.checked = catchState.novels = catchState.chapters = 0;
-    if (novels) {
-      const msg = `${plural(chapters, 'new chapter')} in ${plural(novels, 'novel')}`;
-      notify(msg, 'Ready to read offline.');
-      chime();
-      toast(msg, { tone: 'ok', timeout: 12000, action: { label: 'Show them', fn: () => { state.filter = 'fresh'; store.set('na-filter', 'fresh'); if (route().name !== 'library') location.hash = '#/'; else renderShelf(); } } });
-    } else {
-      toast(`No new chapters in ${plural(checked, 'novel')}. You’re caught up.`);
-    }
-  }
-  async function updateAll() {
-    try {
-      const r = await api('UpdateAll', false);
-      toast(r && r.queued ? `Updating ${plural(r.queued, 'novel')}, one at a time.` : 'Everything is already queued.');
-      loadActivity();
+      const n = ((r && r.queued) || 0) + mangaN;
+      if (!n) { toast('There’s nothing to check. Completed books are left alone; you can check one from its page.'); return; }
+      Object.assign(batch, { on: true, done: 0, books: 0, chapters: 0, failed: [] });
+      toast(`Checking ${plural(n, 'book')} for new chapters.`);
     } catch (e) { toast(e.message, { tone: 'bad' }); }
   }
+  // Each check that ends, novel or manga. Returns true when it belongs to
+  // "Check all", or was made by itself when the app opened.
+  function batchChecked(d) {
+    if (!batch.on) return !!d.auto;
+    batch.done += 1;
+    const n = (d.new || []).length + (d.freed || 0) + (d.more && !d.locked && !(d.new || []).length ? 1 : 0);
+    if (n) { batch.books += 1; batch.chapters += n; }
+    if (d.error) batch.failed.push(`${niceTitle(d.title)}: ${d.error}`);
+    return true;
+  }
+  function batchDone() {
+    if (!batch.on || !batch.done || state.jobs.jobs.some((j) => j.kind === 'check' && (j.state === 'running' || j.state === 'waiting'))) return;
+    batch.on = false;
+    const { books, chapters, failed } = batch;
+    const see = failed.length ? [{ label: `See ${plural(failed.length, 'problem')}`, fn: () => confirmDialog({ title: `${plural(failed.length, 'book')} couldn’t be checked`, body: failed.map(esc).join('<br>'), ok: 'Check all again', cancel: 'Close' }).then((yes) => { if (yes) catchUp(); }) }] : [];
+    if (chapters) {
+      const msg = `${plural(chapters, 'new chapter')} in ${plural(books, 'book')}`;
+      notify(msg, 'Open InkShelfs to see them.');
+      chime();
+      toast(msg, { tone: 'ok', timeout: 12000, actions: see.concat({ label: 'Show them', fn: () => { state.filter = 'fresh'; store.set('na-filter', 'fresh'); if (route().name !== 'library') location.hash = '#/'; else renderShelf(); } }) });
+    } else {
+      toast(failed.length ? `No new chapters. ${plural(failed.length, 'book')} couldn’t be checked.` : 'You’re up to date.', { tone: failed.length ? 'warn' : '', timeout: failed.length ? 12000 : 4500, actions: see });
+    }
+  }
   let exporting = false;
+  // Returns true once the file is saved.
   async function exportEpub(slug) {
-    if (exporting) return;
+    if (exporting) return false;
     exporting = true;
     const n = novelBySlug(slug) || (state.novel && state.novel.slug === slug ? state.novel : null);
     const close = toast(`Building the EPUB${n ? ' for ' + niceTitle(n.title) : ''}…`, { timeout: 0 });
     try {
       const r = await api('ExportEPUB', slug);
       close();
-      if (!r) return; // dialog cancelled
+      if (!r) return false; // dialog cancelled
       if (r.uri) savedFileToast(`Saved ${r.fileName} · ${r.sizeMb}${r.path ? ' · ' + r.path : ''}`, r);
       else toast(`Saved ${r.fileName} · ${r.sizeMb}`, { tone: 'ok', action: { label: 'Show in folder', fn: () => api('ShowFileInFolder', r.path).catch(() => {}) } });
-    } catch (e) { close(); toast(`Couldn’t save the EPUB: ${e.message}`, { tone: 'bad' }); }
+      return true;
+    } catch (e) { close(); toast(`Couldn’t save the EPUB: ${e.message}`, { tone: 'bad' }); return false; }
     finally { exporting = false; }
   }
   async function removeNovel(slug) {
@@ -1577,24 +1603,26 @@
     if (!n) return;
     const res = await confirmDialog({
       title: `Remove ${niceTitle(n.title)}?`,
-      body: `Deletes ${plural(n.cleanCount || 0, 'saved chapter')} and their images (${esc(n.sizeMb || mb(n.sizeBytes))}) from this device. Your reading place is lost too. This can’t be undone.`,
+      body: `Deletes ${plural(n.cleanCount || 0, 'saved chapter')} and their images (${esc(n.sizeMb || mb(n.sizeBytes))}) from this device. Your reading place is lost too. This can’t be undone.${novelJobs(slug).length ? ' Its download stops.' : ''}`,
       ok: 'Remove novel', cancel: 'Keep it', danger: true,
       cover: coverHTML(n.cover, n.title, n.author, true),
       extra: `<label style="display:flex;align-items:center;gap:10px;font-size:14px"><input type="checkbox" class="check" name="epub"> Export an EPUB copy first</label>`,
     });
     if (!res) return;
-    if (res.epub) { await exportEpub(slug); }
+    if (res.epub && !(await exportEpub(slug))) {
+      toast(`${niceTitle(n.title)} wasn’t removed, because its EPUB wasn’t saved.`, { tone: 'warn', timeout: 8000 });
+      return;
+    }
     try {
       await api('DeleteNovel', slug);
       toast(`Removed ${niceTitle(n.title)}.`);
-      state.results = state.results.filter((r) => r.data.slug !== slug); store.set('na-results', state.results);
       if (route().name === 'novel') location.hash = '#/';
       loadLibrary();
     } catch (e) { toast(e.message, { tone: 'bad' }); }
   }
   async function redownload(slug) {
     const n = novelBySlug(slug) || state.novel;
-    const ok = await confirmDialog({ title: 'Download everything again?', body: `Every saved chapter of ${esc(n ? niceTitle(n.title) : 'this novel')} is downloaded fresh and replaces your copy. Use this if chapters look broken. It can take a while.`, ok: 'Download again' });
+    const ok = await confirmDialog({ title: 'Download everything again?', body: `Every chapter of ${esc(n ? niceTitle(n.title) : 'this novel')} is downloaded fresh. Each saved copy stays until its new one is saved, or for good if the site’s version looks incomplete. It can take a while.`, ok: 'Download again' });
     if (!ok) return;
     try { await api('RedownloadNovel', slug); loadActivity(); } catch (e) { toast(e.message, { tone: 'bad' }); }
   }
@@ -1628,6 +1656,16 @@
       if (p) p.innerHTML = `<a class="back" href="#/">${icon('back', 16)} Library</a><div class="empty"><h3>This novel isn’t in your library</h3><p>${esc(e.message)}</p><a class="btn" href="#/">Back to library</a></div>`;
     }
   }
+  // Chapters that were never asked for (or were deleted), with saved ones
+  // on both sides.
+  function gapsOf(d) {
+    const ch = d.chapters || [];
+    const ok = ch.map((c) => c.state === 'ok');
+    const a = ok.indexOf(true), b = ok.lastIndexOf(true);
+    return ch.slice(a + 1, Math.max(a + 1, b)).filter((c) => c.state === '' && !c.waiting && !c.read);
+  }
+  function gapCount(d) { return gapsOf(d).length; }
+  function checking(slug) { return novelJobs(slug).some((j) => j.kind === 'check' && (j.state === 'running' || j.state === 'waiting')); }
   function paintNovel() {
     const d = state.novel, page = $('#novelPage');
     if (!d || !page) return;
@@ -1652,6 +1690,9 @@
     }
     if (d.goneCount && !d.failedCount) notes.push(`<div class="note">${icon('info', 16)}<span>${esc(d.site)} skips ${d.goneCount === 1 ? 'one chapter number' : `${num(d.goneCount)} chapter numbers`}; ${d.goneCount === 1 ? 'that chapter isn’t' : 'those chapters aren’t'} on the site, so there’s nothing to download.</span></div>`);
     if (d.lockedCount && !d.failedCount) notes.push(`<div class="note">${icon('lock', 16)}<span>${plural(d.lockedCount, 'paid chapter')} ${d.lockedCount === 1 ? 'is' : 'are'} locked on ${esc(d.site)} and ${d.lockedCount === 1 ? 'wasn’t' : 'weren’t'} downloaded.</span></div>`);
+    if (d.back) notes.unshift(`<div class="note note--green" style="align-items:center;flex-wrap:wrap">${icon('book', 16)}<span style="flex:1 1 200px">You jumped here from chapter ${num(d.back.chapter)}.</span><button type="button" class="btn btn--sm btn--primary" data-act="go-back" data-slug="${esc(d.slug)}">Back to Ch. ${num(d.back.chapter)}</button><button type="button" class="icon-btn icon-btn--sm" data-act="drop-back" data-slug="${esc(d.slug)}" aria-label="Stay here">${icon('x', 15)}</button></div>`);
+    if (d.more && !d.waiting) notes.push(`<div class="note" style="align-items:center;flex-wrap:wrap">${icon('info', 16)}<span style="flex:1 1 220px">More chapters are available on ${esc(d.site)}.</span><button type="button" class="btn btn--sm" data-act="download-more" data-slug="${esc(d.slug)}">Download</button></div>`);
+    else if (gapCount(d) && store.get('na-gaps-' + d.slug, 0) !== gapCount(d)) notes.push(`<div class="note" style="align-items:center;flex-wrap:wrap">${icon('info', 16)}<span style="flex:1 1 220px">${plural(gapCount(d), 'chapter')} between your saved ones ${gapCount(d) === 1 ? 'isn’t' : 'aren’t'} saved.</span><button type="button" class="btn btn--sm" data-act="fill-gaps">Download missing chapters</button><button type="button" class="icon-btn icon-btn--sm" data-act="hide-gaps" aria-label="Hide">${icon('x', 15)}</button></div>`);
     if (d.removedCount) notes.push(`<div class="note">${icon('info', 16)}<span>${plural(d.removedCount, 'chapter')} ${d.removedCount === 1 ? 'is' : 'are'} no longer on the site. Your ${d.removedCount === 1 ? 'copy is' : 'copies are'} kept.</span></div>`);
     const imgBytes = d.imageBytes || 0, total = d.sizeBytes || 0, text = Math.max(0, total - imgBytes);
     const imgPct = total ? Math.round((imgBytes / total) * 100) : 0;
@@ -1670,13 +1711,17 @@
             <div><dt>Chapters</dt><dd>${num(d.totalChapters)}</dd></div>
             <div><dt>Saved</dt><dd>${num(d.cleanCount)}</dd></div>
             <div><dt>On disk</dt><dd>${esc(mb(total))}</dd></div>
-            <div><dt>Last updated</dt><dd>${esc(ago(d.checkedAt) || ago(d.updatedAt) || '—')}</dd></div>
+            <div><dt>Last checked</dt><dd>${esc(ago(d.checkedAt) || '—')}</dd></div>
           </dl>
           ${d.description ? `<div><p class="synopsis${state.synopsisOpen ? ' is-open' : ''}" id="synopsis">${esc(d.description)}</p><button type="button" class="btn btn--link" data-act="synopsis" style="padding-left:0">${state.synopsisOpen ? 'Less' : 'More'}</button></div>` : ''}
           <div class="actions">
             <a class="btn btn--primary btn--lg" href="${readHref}" ${okChapters.length ? '' : 'aria-disabled="true"'}>${icon('book', 17)} ${readLabel}</a>
+            ${state.canListen && okChapters.length ? `<a class="btn btn--lg" href="${readHref}?listen=1" title="Listen from where you are (L in the reader)">${icon('headphones', 17)} Listen</a>` : ''}
+            ${state.canListen && okChapters.length ? `<button type="button" class="btn btn--ghost btn--lg" data-act="pronunciation" data-slug="${esc(d.slug)}" title="How names are said when listening">Pronunciation</button>` : ''}
+            ${state.canListen && okChapters.length ? `<button type="button" class="btn btn--ghost btn--lg" data-act="cast" data-slug="${esc(d.slug)}" title="Voices for the characters (full cast)">Cast</button>` : ''}
+            ${state.canListen && okChapters.length ? `<button type="button" class="btn btn--ghost btn--lg" data-act="offline" data-slug="${esc(d.slug)}" title="Prepare chapters to listen to without making them on the spot">${icon('download', 15)} Offline</button>` : ''}
             <button type="button" class="btn btn--lg aa-btn" data-act="reading" aria-label="Reading settings: font, size, theme" title="Reading settings"><span aria-hidden="true">Aa</span><span class="wide">Reading</span></button>
-            <button type="button" class="btn btn--lg" data-act="update" data-slug="${esc(d.slug)}">${icon('refresh', 16)} Check for new</button>
+            <button type="button" class="btn btn--lg" id="checkBtn" data-act="update" data-slug="${esc(d.slug)}" ${checking(d.slug) ? 'disabled' : ''}>${checking(d.slug) ? `${spinner(16, 'currentColor')} Checking…` : `${icon('refresh', 16)} Check for new`}</button>
             <button type="button" class="btn btn--lg" data-act="epub" data-slug="${esc(d.slug)}" ${okChapters.length ? '' : 'disabled'}>${icon('download', 16)} <span><span class="wide">Export </span>EPUB</span></button>
             <button type="button" class="icon-btn icon-btn--line" style="width:48px;height:48px" data-act="novel-menu" aria-label="More actions" aria-haspopup="menu" aria-expanded="false">${icon('more', 18, 2.4)}</button>
           </div>
@@ -1692,9 +1737,10 @@
           ${notes.join('')}
           <div class="chips" role="group" aria-label="Show chapters">
             <button type="button" class="chip" data-toc="all" aria-pressed="${state.tocFilter === 'all'}">All <span class="n">${num(d.totalChapters)}</span></button>
-            <button type="button" class="chip" data-toc="unread" aria-pressed="${state.tocFilter === 'unread'}">Unread <span class="n">${num(Math.max(0, d.totalChapters - (r.last || 0)))}</span></button>
+            <button type="button" class="chip" data-toc="unread" aria-pressed="${state.tocFilter === 'unread'}">Unread <span class="n">${num((d.chapters || []).filter(isUnread).length)}</span></button>
+            ${d.newCount ? `<button type="button" class="chip" data-toc="new" aria-pressed="${state.tocFilter === 'new'}"><span class="dot dot--ok"></span>New <span class="n">${num(d.newCount)}</span></button>` : ''}
             ${missing || d.lockedCount ? `<button type="button" class="chip" data-toc="missing" aria-pressed="${state.tocFilter === 'missing'}">Not saved <span class="n">${num(missing + (d.lockedCount || 0))}</span></button>` : ''}
-            ${d.revisedCount ? `<button type="button" class="chip" data-toc="revised" aria-pressed="${state.tocFilter === 'revised'}">Revised <span class="n">${num(d.revisedCount)}</span></button>` : ''}
+            ${d.revisedCount ? `<button type="button" class="chip" data-toc="revised" aria-pressed="${state.tocFilter === 'revised'}">Edited <span class="n">${num(d.revisedCount)}</span></button>` : ''}
           </div>
           <nav class="pager" id="tocPagerTop" data-morph="keep" aria-label="Chapter pages" hidden></nav>
           <ol class="card toc" id="toc" data-morph="keep"></ol>
@@ -1714,13 +1760,15 @@
     renderJobs($('#novelJobs'), d.slug);
     paintToc();
   }
+  const isUnread = (c) => !c.read && c.state !== 'locked' && c.state !== 'gone';
   function paintToc() {
     const d = state.novel, ol = $('#toc');
     if (!d || !ol) return;
     const last = d.lastRead || 0;
     const q = state.tocQuery.trim().toLowerCase();
     let rows = d.chapters || [];
-    if (state.tocFilter === 'unread') rows = rows.filter((c) => c.number >= last);
+    if (state.tocFilter === 'unread') rows = rows.filter(isUnread);
+    if (state.tocFilter === 'new') rows = rows.filter((c) => c.new);
     if (state.tocFilter === 'missing') rows = rows.filter((c) => c.state !== 'ok' && c.state !== 'gone');
     if (state.tocFilter === 'revised') rows = rows.filter((c) => c.revised);
     if (q) rows = rows.filter((c) => String(c.number).startsWith(q) || String(c.title || '').toLowerCase().includes(q));
@@ -1751,19 +1799,24 @@
     morph(ol, shown.map((c) => {
       const ok = c.state === 'ok';
       const cur = last && c.number === last;
-      const read = ok && last && c.number < last;
+      const read = !!c.read;
+      const opening = state.opening && state.opening.slug === d.slug && state.opening.number === c.number;
       let s = '';
-      if (cur) s = `<span class="s s--here"><svg width="10" height="13" viewBox="0 0 12 16" aria-hidden="true"><path d="M1 0h10v15l-5-4-5 4z" fill="currentColor"/></svg>You’re here${ok ? '' : ' · not saved'}</span>`;
+      if (opening) s = `<span class="s">${spinner(12)} Opening…</span>`;
+      else if (cur) s = `<span class="s s--here"><svg width="10" height="13" viewBox="0 0 12 16" aria-hidden="true"><path d="M1 0h10v15l-5-4-5 4z" fill="currentColor"/></svg>You’re here${ok ? '' : ' · not saved'}</span>`;
       else if (c.removed) s = `<span class="s">Removed from site · kept</span>`;
-      else if (c.revised && ok) s = `<span class="s s--ok">${icon('pencil', 12, 2.2)} Revised ${esc(shortDate(c.revised))}</span>`;
+      else if (c.revised && ok) s = `<span class="s s--ok">${icon('pencil', 12, 2.2)} Edited ${esc(shortDate(c.revised))}</span>`;
+      else if (c.waiting) s = `<span class="s">${icon('clock', 12)} Waiting</span>`;
       else if (c.state === 'failed') s = `<span class="s s--bad" title="${esc(c.error || '')}">${/^HTTP 40[34]|HTTP 410/.test(c.error || '') ? (/40[4]|410/.test(c.error) ? 'Not found on site' : 'Site refused') : 'Didn’t download'}</span><button type="button" class="btn btn--sm" data-act="retry" data-slug="${esc(d.slug)}" title="Retries every missing chapter">Retry</button>`;
       else if (c.state === 'locked') s = `<span class="s">${icon('lock', 13)} Paid on site</span>`;
       else if (c.state === 'gone') s = `<span class="s" title="${esc(c.error || '')}">Not on the site</span>`;
-      else if (!ok) s = `<span class="s">Not saved</span>`;
+      else if (!ok) s = `<span class="s">${c.new ? 'New · not saved' : 'Not saved'}</span>`;
+      else if (c.new) s = `<span class="s s--ok"><span class="dot dot--ok"></span> New</span>`;
       else if (read) s = `<span class="s">Read</span>`;
       const title = esc(c.title || `Chapter ${c.number}`);
       const tip = (c.title || '').length > 48 ? ` title="${title}"` : '';
-      const t = ok ? `<a class="t" href="${esc(c.readerUrl)}"${tip}>${title}</a>` : `<span class="t is-dim"${tip}>${title}</span>`;
+      const t = ok ? `<a class="t" href="${esc(c.readerUrl)}"${tip}>${title}</a>` : c.state === 'gone' || c.state === 'locked' ? `<span class="t is-dim"${tip}>${title}</span>`
+          : `<button type="button" class="t is-dim toc__get" data-act="open-chapter" data-slug="${esc(d.slug)}" data-n="${c.number}" title="Download and read this chapter">${title}</button>`;
       return `<li class="${cur ? 'is-current' : ''}${read ? ' is-read' : ''}" data-n="${c.number}" data-key="c${c.number}"><span class="n">${num(c.number)}</span>${t}${s}</li>`;
     }).join(''));
   }
@@ -1780,13 +1833,132 @@
     const first = (d.chapters || []).find((c) => c.state === 'ok');
     const items = [];
     if (first) items.push({ label: 'Read from chapter 1', fn: () => { location.href = `/library/${encodeURIComponent(d.slug)}/${first.number}`; } });
-    if (d.url) items.push({ label: 'Download a range…', sub: 'Pick chapters, speed and images.', fn: () => { location.hash = '#/'; setTimeout(() => { lookup(d.url).then(() => { state.intake.scope = 'range'; renderIntake(); }); }, 30); } });
-    items.push({ label: 'Download everything again…', sub: 'Replaces every saved copy. Use if chapters look broken.', fn: () => redownload(d.slug) });
-    if (first) items.push({ label: 'Free up chapters you’ve read…', sub: 'Delete saved chapters. Check for new gets them back.', fn: () => deleteRange() });
+    items.push({ label: 'Download chapters…', sub: 'The next 10, everything missing, or a range.', fn: () => downloadDialog() });
+    items.push({ label: d.keepUp ? 'Keep up to date: on' : 'Keep up to date: off', sub: d.keepUp ? 'New chapters are downloaded when they’re found.' : 'New chapters are only listed.', fn: () => setKeepUp(d.slug, !d.keepUp) });
+    if (d.newCount) items.push({ label: 'Clear New labels', fn: () => api('ClearNew', d.slug).then(() => { loadLibrary(); }).catch((e) => toast(e.message, { tone: 'bad' })) });
+    if (first) items.push({ label: 'Check for edits…', sub: 'Compare saved chapters with the site.', fn: () => editsDialog() });
+    items.push({ label: 'Download everything again…', sub: 'Use if chapters look broken.', fn: () => redownload(d.slug) });
+    if (first) items.push({ label: 'Free up chapters you’ve read…', sub: 'Delete saved chapters. You can download them again.', fn: () => deleteRange() });
+    if (d.url) items.push({ label: 'Change site…', sub: 'Get new chapters from another site.', fn: () => changeSite(d) });
+    if (d.canGoBack) items.push({ label: `Change back to ${d.canGoBack}`, fn: () => changeSiteBack(d) });
     if (d.url) items.push({ label: 'Open original page', fn: () => openExternal(d.url) });
     if (state.platform === 'desktop') items.push({ label: 'Show files in folder', fn: () => api('ShowNovelFolder', d.slug).catch((e) => toast(e.message, { tone: 'bad' })) });
     items.push('sep', { label: 'Remove from library…', danger: true, fn: () => removeNovel(d.slug) });
     openMenu(anchor, items);
+  }
+  async function setKeepUp(slug, on) {
+    try {
+      await api('SetKeepUp', slug, on);
+      toast(on ? 'New chapters will be downloaded when they’re found.' : 'New chapters will only be listed.');
+      loadLibrary();
+    } catch (e) { toast(e.message, { tone: 'bad' }); }
+  }
+  // Which chapters to download, and how many each choice is.
+  function downloadDialog() {
+    const d = state.novel; if (!d) return;
+    const missing = (d.chapters || []).filter((c) => c.state !== 'ok' && c.state !== 'gone' && c.state !== 'locked');
+    const from = d.lastRead || (d.chapters.length ? d.chapters[0].number : 1);
+    const onward = missing.filter((c) => c.number >= from).length;
+    const crawl = d.crawlMode;
+    const lastN = d.chapters.length ? d.chapters[d.chapters.length - 1].number : 0;
+    const opt = (v, label, sub, on) => `<label class="choice"><input type="radio" name="pick" value="${v}" class="check" ${on ? 'checked' : ''}><span><b>${label}</b><small>${sub}</small></span></label>`;
+    const dlg = openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dcT"><h2 id="dcT">Download chapters</h2>
+      <fieldset style="margin:0;padding:0;border:0;display:flex;flex-direction:column;gap:8px">
+        ${opt('next', 'The next 10', crawl ? 'Up to 10 chapters' : plural(Math.min(10, onward || missing.length), 'chapter'), true)}
+        ${opt('all', crawl ? 'All available' : 'All missing', crawl ? `${plural(missing.length, 'missing chapter')}, and any after chapter ${num(lastN)}` : plural(missing.length, 'chapter'))}
+        ${crawl ? '' : opt('on', `From chapter ${num(from)} onward`, `${plural(onward, 'chapter')} · new ones too`)}
+        ${opt('range', crawl ? 'Up to a chapter' : 'A range', crawl ? 'Pick the last chapter' : 'Pick the first and last chapter')}
+      </fieldset>
+      <div class="pair" id="dcPair" hidden>${crawl ? '' : `<label>From<input class="num" type="number" min="1" inputmode="numeric" id="dcFrom" value="${from}"></label>`}<label>To<input class="num" type="number" min="1" inputmode="numeric" id="dcTo" value="${lastN || ''}"></label></div>
+      <label class="opt-check"><input type="checkbox" class="check" id="dcKeep" ${d.keepUp ? 'checked' : ''}><span>Keep up to date <span class="muted">(download new chapters when they’re found)</span></span></label>
+      <div class="dialog__foot"><button type="button" class="btn" data-act="close-overlay">Cancel</button><button type="button" class="btn btn--primary" id="dcGo">${icon('download', 16)} Download</button></div></div>`);
+    const val = () => $('input[name=pick]:checked', dlg).value;
+    $$('input[name=pick]', dlg).forEach((r) => r.addEventListener('change', () => {
+      $('#dcPair', dlg).hidden = val() !== 'range';
+      if (val() === 'on') $('#dcKeep', dlg).checked = true;
+    }));
+    $('#dcGo', dlg).addEventListener('click', async () => {
+      const n = (id) => { const el = $(id, dlg); return el ? parseInt(el.value, 10) || 0 : 0; };
+      const v = val();
+      const p = v === 'next' ? { next: 10, from: crawl ? 0 : onward ? from : 0 } : v === 'on' ? { from } : v === 'range' ? { from: n('#dcFrom'), to: n('#dcTo') } : {};
+      if (v === 'range' && !p.to) { toast('Enter the last chapter.'); return; }
+      p.keepUp = $('#dcKeep', dlg).checked;
+      try {
+        const r = await api('DownloadChapters', d.slug, p);
+        closeOverlay();
+        toast(r && r.status === 'nothing' ? 'Those chapters are already saved.' : 'They’re on the way.');
+        loadLibrary();
+      } catch (e) { toast(e.message, { tone: 'bad' }); }
+    });
+  }
+  // The slower tool: it reads each chapter on the site again.
+  function editsDialog() {
+    const d = state.novel; if (!d) return;
+    const saved = (d.chapters || []).filter((c) => c.state === 'ok' && !c.removed).length;
+    const time = (n) => { const m = Math.ceil(n / 150); return m <= 1 ? 'about a minute' : m < 90 ? `about ${m} minutes` : `about ${Math.round(m / 60)} hours`; };
+    const dlg = openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="edT"><h2 id="edT">Check for edits</h2>
+      <p>Opens saved chapters on the site again, and replaces those the author changed. If the site’s version looks incomplete, yours is kept. Other downloads go first, and you can pause it.</p>
+      <div class="dialog__foot" style="flex-wrap:wrap"><button type="button" class="btn" data-act="close-overlay">Cancel</button>
+        ${saved > 100 ? `<button type="button" class="btn" data-n="100">Last 100 · ${time(100)}</button>` : ''}<button type="button" class="btn btn--primary" data-n="0">All ${num(saved)} · ${time(saved)}</button></div></div>`);
+    $$('[data-n]', dlg).forEach((b) => b.addEventListener('click', () => {
+      closeOverlay();
+      api('CheckEdits', d.slug, +b.dataset.n).catch((e) => toast(e.message, { tone: 'bad' }));
+    }));
+  }
+  // Tapping a chapter that isn't saved downloads just that one and opens it.
+  async function openChapter(slug, number, mobile) {
+    try {
+      const r = await api('OpenChapter', slug, number, !!mobile);
+      if (r && r.status === 'mobile') {
+        if (await confirmDialog({ title: 'Use mobile data for this chapter?', body: '“Only on Wi-Fi” is on, and you’re not on Wi-Fi. Only this chapter is downloaded.', ok: 'Use mobile data' })) openChapter(slug, number, true);
+        return;
+      }
+      const go = () => { location.href = `/library/${encodeURIComponent(slug)}/${number}`; };
+      if (r && r.status === 'saved') { go(); return; }
+      state.opening = { slug, number, go };
+      paintToc();
+    } catch (e) { toast(e.message, { tone: 'bad' }); }
+  }
+  // ---- changing a novel's site
+  async function changeSite(d) {
+    const dlg = openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="csT"><h2 id="csT">Change site</h2>
+      <p>Paste this novel’s link on another site. Nothing changes until you’ve seen how its chapters match.</p>
+      <input class="input" id="csUrl" type="url" placeholder="https://…" aria-label="Link on the other site" autocomplete="off">
+      <div class="dialog__foot"><button type="button" class="btn" data-act="close-overlay">Cancel</button><button type="button" class="btn btn--primary" id="csGo">Compare</button></div></div>`);
+    $('#csGo', dlg).addEventListener('click', () => compareSite(d, normaliseUrl($('#csUrl', dlg).value), $('#csGo', dlg)));
+  }
+  async function compareSite(d, url, btn) {
+    if (!url) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Comparing…'; }
+    let m;
+    try { m = await api('PreviewSiteChange', d.slug, url); } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Compare'; }
+      toast(e.message, { tone: 'bad' });
+      return;
+    }
+    if (btn && !document.body.contains(btn)) return; // closed meanwhile
+    if (m.checkUrl) { needVerify(m.checkUrl, () => compareSite(d, url)); return; }
+    if (m.refused) {
+      const copy = await confirmDialog({ title: 'This site can’t be used', body: `${esc(m.refused)} Nothing was changed.`, ok: 'Get a separate copy', cancel: 'Close' });
+      if (copy) window.NA.addLink(url);
+      return;
+    }
+    const parts = [`<b>${num(m.matched)} of ${plural(m.known, 'chapter')} match.</b>`];
+    if (m.place) parts.push(`Your chapter ${num(m.place)} is chapter ${num(m.placeThere)} there.`);
+    if (m.extra) parts.push(`${esc(m.site)} has ${plural(m.extra, 'more chapter')}. They’re listed, not downloaded.`);
+    if (m.missing) parts.push(`${plural(m.missing, 'saved chapter')} ${m.missing === 1 ? 'isn’t' : 'aren’t'} there. Your ${m.missing === 1 ? 'copy stays' : 'copies stay'}.`);
+    if (m.dropped) parts.push(`${plural(m.dropped, 'chapter')} you haven’t saved ${m.dropped === 1 ? 'isn’t' : 'aren’t'} there.`);
+    if (m.busy) parts.push('Its current download stops.');
+    parts.push('Your saved chapters, place and read marks stay, and you can change back.');
+    if (!(await confirmDialog({ title: `Change to ${esc(m.site)}?`, body: parts.join('<br>'), ok: 'Change site' }))) return;
+    try {
+      await api('ChangeSite', d.slug, url);
+      toast(`New chapters now come from ${m.site}.`, { tone: 'ok', action: { label: 'Change back', fn: () => changeSiteBack(d) } });
+      loadLibrary();
+    } catch (e) { toast(e.message, { tone: 'bad', timeout: 8000 }); }
+  }
+  async function changeSiteBack(d) {
+    try { await api('ChangeSiteBack', d.slug); toast('Changed back. Nothing you saved was lost.', { tone: 'ok' }); loadLibrary(); } catch (e) { toast(e.message, { tone: 'bad' }); }
   }
   async function deleteImages() {
     const d = state.novel; if (!d) return;
@@ -1803,7 +1975,7 @@
     const last = d.lastRead || 0;
     const dlg = openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="frT" aria-describedby="frB">
       <h2 id="frT">Free up chapters you’ve read</h2>
-      <p id="frB">Deletes these chapters’ text and images from this device. They stay in the list, and Check for new downloads them again if you want them back.</p>
+      <p id="frB">Deletes these chapters’ text and images from this device. They stay in the list, with your place and read marks, and are only downloaded again if you ask.</p>
       <div class="pair"><label>From<input class="num" type="number" min="1" inputmode="numeric" id="delFrom" value="${saved[0].number}"></label><label>To<input class="num" type="number" min="1" inputmode="numeric" id="delTo" value="${last > saved[0].number ? last - 1 : ''}" placeholder="${d.totalChapters || ''}"></label></div>
       <p class="tally" id="delTally" aria-live="polite"></p>
       <div class="dialog__foot"><button type="button" class="btn" data-act="close-overlay">Cancel</button><button type="button" class="btn btn--danger" id="delGo">Delete chapters</button></div></div>`);
@@ -1885,13 +2057,13 @@
     try { const s = await api('GetSettings'); if (s) { state.settings = Object.assign({}, state.settings, s); store.set('na-settings', state.settings); } } catch (e) {}
     if (route().name !== 'settings') return;
     const s = state.settings, st = state.stats || {};
-    const seg = (key, opts, label) => `<div class="seg" role="radiogroup" aria-label="${esc(label)}">${opts.map(([v, l]) => `<button type="button" role="radio" aria-checked="${s[key] === v}" data-set="${key}" data-val="${v}">${l}</button>`).join('')}</div>`;
+    const seg = (key, opts, label) => `<div class="seg" role="radiogroup" aria-label="${esc(label)}">${opts.map(([v, l]) => `<button type="button" role="radio" aria-checked="${String(s[key]) === String(v)}" data-set="${key}" data-val="${v}"${typeof v === 'number' ? ' data-num="1"' : ''}>${l}</button>`).join('')}</div>`;
     const sw = (key, label) => `<span class="switch"><input type="checkbox" role="switch" data-set="${key}" aria-label="${esc(label)}" ${s[key] ? 'checked' : ''}><span></span></span>`;
     const row = (title, hint, control) => `<div class="set-row"><span class="set-row__txt"><b>${title}</b>${hint ? `<span>${hint}</span>` : ''}</span>${control}</div>`;
     const desktop = state.platform === 'desktop';
     main.innerHTML = `<div class="wrap settings">
       <nav aria-label="Settings sections" class="only-wide-nav">
-        ${[['appearance', 'Appearance'], ['reading', 'Reading'], ['downloads', 'Downloads'], ['updates', 'Updates']].concat(MG() ? [['manga', 'Manga']] : []).concat([['storage', 'Storage'], ['about', 'About']]).map(([id, l], i) => `<a href="#/settings" data-jump="${id}" class="${i === 0 ? 'is-on' : ''}">${l}</a>`).join('')}
+        ${[['appearance', 'Appearance'], ['reading', 'Reading']].concat(state.canListen ? [['listening', 'Listening']] : []).concat([['downloads', 'Downloads'], ['updates', 'Updates']]).concat(MG() ? [['manga', 'Manga']] : []).concat([['storage', 'Storage'], ['about', 'About']]).map(([id, l], i) => `<a href="#/settings" data-jump="${id}" class="${i === 0 ? 'is-on' : ''}">${l}</a>`).join('')}
       </nav>
       <div class="settings__body">
         <div class="stack" style="gap:4px"><a class="back" href="#/">${icon('back', 16)} Library</a><h1 class="page-h" style="font-size:40px">Settings</h1></div>
@@ -1901,20 +2073,32 @@
           ${row('Notify me when a site needs me', 'A system notification when you’re in another app, so a paused download doesn’t sit unnoticed.', sw('notify', 'System notifications'))}
         </div></section>
         <section class="set-group" id="reading" aria-labelledby="sR"><h2 class="section-h" id="sR">Reading</h2><div class="card" style="padding:6px 18px 18px">${readingPanel()}</div></section>
+        ${state.canListen ? `<section class="set-group" id="listening" aria-labelledby="sL"><h2 class="section-h" id="sL">Listening</h2><div class="card">
+          <div id="voiceRows">${row('Voice', 'Checking…', '')}</div>
+          ${row('Pauses', 'The gaps between sentences and paragraphs. Changing it makes chapters again.', seg('listenPauses', [['short', 'Short'], ['normal', 'Normal'], ['long', 'Long']], 'Pause length'))}
+          ${row('Who speaks', 'Full cast gives characters their own voices (with Phonon; set them from a novel’s Cast). Narrator only reads System boxes too.', seg('listenCast', [['narrator', 'Narrator only'], ['system', 'Narrator + System'], ['full', 'Full cast']], 'Who speaks'))}
+          ${row('System sound', 'How System boxes sound: a plain voice, a faint speaker, or a speaker in a small room.', seg('listenSound', [['clean', 'Clean'], ['speaker', 'Speaker'], ['room', 'Room']], 'System sound'))}
+          ${row('System boxes', 'Auto reads short pop-ups, gives long ones their first line and a chime, and reads only what changed on status sheets. The page always shows the whole box.', seg('listenBoxes', [['auto', 'Auto'], ['full', 'All lines'], ['first', 'First line'], ['skip', 'Skip']], 'System boxes'))}
+          ${row('Author’s notes', 'Auto skips notes that repeat earlier chapters’ (Patreon plugs, schedules).', seg('listenNotes', [['auto', 'Auto'], ['read', 'Read'], ['end', 'At the end'], ['skip', 'Skip']], 'Author and translator notes'))}
+          ${row('Chime', 'Plays where a box is passed over.', seg('listenChime', [['off', 'Off'], ['subtle', 'Subtle'], ['game', 'Game']], 'Chime'))}
+          ${row('Keep audio for', 'Chapters you listen to are turned into audio and kept for a while. Older chapters, starting with ones you finished, are deleted and made again if you play them.', seg('listenChapters', [[5, '5 chapters'], [10, '10'], [20, '20'], [50, '50']], 'Chapters of audio to keep'))}
+          ${row('Use at most', 'About 25 MB per chapter. The chapter playing and the next one are always kept.', seg('listenMB', [[250, '250 MB'], [500, '500 MB'], [1000, '1 GB'], [2000, '2 GB']], 'Space for listening audio'))}
+          ${row('<span id="listenUse">Listening audio</span>', '<span id="listenUseHint">Checking…</span>', `<button type="button" class="btn btn--ghost btn--md" data-act="clear-audio">Clear</button>`)}
+        </div></section>` : ''}
         <section class="set-group" id="downloads" aria-labelledby="sD"><h2 class="section-h" id="sD">Downloads</h2><div class="card">
           ${row('Default speed', 'Gentle is easiest on the site, Fast finishes soonest. Requests to any one site are always limited and spaced out.', seg('speed', [['gentle', 'Gentle'], ['balanced', 'Balanced'], ['fast', 'Fast']], 'Default speed'))}
           ${row('Keep chapter images', 'The default for new novels. You can change it each time you add one.', sw('keepImages', 'Keep chapter images'))}
           ${state.platform === 'android' ? row('Only on Wi-Fi', 'Pause on mobile data, carry on when you’re back on Wi-Fi.', sw('wifiOnly', 'Only on Wi-Fi')) : ''}
         </div></section>
         <section class="set-group" id="updates" aria-labelledby="sU"><h2 class="section-h" id="sU">Updates</h2><div class="card">
-          ${row('Check saved chapters for revisions', 'Every chapter is the full check, and the slowest: about 10–15 minutes for 2,000 chapters.', seg('revise', [['all', 'Every chapter'], ['recent', 'Last 100'], ['off', 'Off']], 'Revision check'))}
-          ${row('Update all novels when the app opens', 'Gets new chapters for your ongoing novels, like Get new chapters, skipping any checked in the last 12 hours. Saved chapters are re-checked for edits only when you press Check for new on a novel.', sw('updateOnOpen', 'Update all when the app opens'))}
+          ${row('Check novels when the app opens', 'Looks for new chapters, at most every 12 hours. Completed novels are left alone.', sw('updateOnOpen', 'Check novels when the app opens'))}
+          ${row('Keep new novels up to date', 'Downloads new chapters when they’re found. Off at first if you only download part of a novel. You can change it for each novel.', sw('keepUpNew', 'Keep new novels up to date'))}
         </div></section>
         ${MG() ? window.Manga.settingsHTML(row, desktop) : ''}
         <section class="set-group" id="storage" aria-labelledby="sS"><h2 class="section-h" id="sS">Storage</h2><div class="card">
           ${desktop && st.libraryPath ? row('Library folder', esc(st.libraryPath), `<button type="button" class="btn btn--md" data-act="open-library">Open folder</button>`) : ''}
           ${row(`${esc(mb(st.totalBytes || 0))} used`, `${plural(st.totalNovels || 0, 'novel')} · ${plural(st.totalCleanChapters || 0, 'chapter')}. Free up space from each novel’s page.`, '')}
-          ${row('Back up library', 'One file with every novel, poster, reading place and these settings. Restore it on a new PC or phone.', `<div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn btn--md" data-act="backup">Back up…</button><button type="button" class="btn btn--ghost btn--md" data-act="restore">Restore…</button></div>`)}
+          ${row('Back up library', `One file with your novels${MG() ? ', manga' : ''}, reading places, unfinished downloads and settings. Restore it on a new PC or phone.`, `<div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn btn--md" data-act="backup">Back up…</button><button type="button" class="btn btn--ghost btn--md" data-act="restore">Restore…</button></div>`)}
         </div></section>
         <section class="set-group" id="about" aria-labelledby="sAb"><h2 class="section-h" id="sAb">About</h2><div class="card storage">
           <div style="display:flex;align-items:center;gap:12px">${LOGO}<span style="display:flex;flex-direction:column"><b>InkShelfs</b>${state.platform === 'android' ? '' : `<span class="muted" style="font-size:13px"><button type="button" class="btn btn--link" style="padding:0;font-size:13px" data-act="shortcuts">Keyboard shortcuts</button></span>`}</span></div>
@@ -1926,12 +2110,19 @@
     $$('[data-set]', main).forEach((el) => {
       const key = el.dataset.set;
       if (el.tagName === 'INPUT') el.addEventListener('change', () => saveSettings({ [key]: el.checked }));
-      else el.addEventListener('click', () => {
-        saveSettings({ [key]: el.dataset.val });
+      else el.addEventListener('click', async () => {
+        await saveSettings({ [key]: el.dataset.num ? Number(el.dataset.val) : el.dataset.val });
+        if (key === 'listenChapters' || key === 'listenMB') paintListenUse();
         $$(`[data-set="${key}"]`, main).forEach((b) => b.setAttribute('aria-checked', b === el));
       });
     });
     if (MG()) window.Manga.wireSettings(main);
+    if (state.canListen) { paintListenUse(); paintVoices(); }
+    if (state.settingsAt) {
+      const at = $(`[data-set="${state.settingsAt}"]`, main);
+      state.settingsAt = '';
+      if (at) requestAnimationFrame(() => { at.closest('.set-row').scrollIntoView({ block: 'center' }); at.focus({ preventScroll: true }); });
+    }
     $$('[data-jump]', main).forEach((a) => a.addEventListener('click', (e) => {
       e.preventDefault();
       const t = $('#' + a.dataset.jump); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1939,45 +2130,170 @@
     }));
   }
 
+  // The listening voice: download it once, then pick who reads what.
+  let voicePreview = null;
+  async function paintVoices(p) {
+    const box = $('#voiceRows');
+    if (!box) return;
+    try { p = p || await api('GetVoices'); } catch (e) { box.innerHTML = ''; return; }
+    const row = (title, hint, control) => `<div class="set-row"><span class="set-row__txt"><b>${title}</b>${hint ? `<span>${hint}</span>` : ''}</span>${control}</div>`;
+    // Android: Phonon, or the phone's own voice (auto on phones too slow for Phonon).
+    let engineRow = '';
+    if (state.platform === 'android') {
+      try {
+        const e = await api('GetListenEngine');
+        const speed = e.rtf ? ` (${e.rtf.toFixed(2)} s of work per second of speech)` : '';
+        const why = e.tier === 'live' ? `This phone makes speech quickly${speed}: chapters are ready almost at once.`
+          : e.tier === 'ahead' ? `This phone only just keeps up${speed}, so the next chapters are prepared while you listen.`
+          : e.tier === 'slow' ? `This phone is too slow for Phonon${speed}, so Auto reads with the phone’s own voice.`
+          : 'Auto uses Phonon, or the phone’s own voice on phones too slow for it. The phone’s voice needs no download.';
+        const opts = [['auto', 'Auto'], ['phonon', 'Phonon'], ['system', 'Phone’s voice']];
+        engineRow = row('Who reads', esc(why), `<select class="select" data-engine aria-label="Voice engine">${opts.map(([v, l]) => `<option value="${v}" ${e.choice === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`);
+      } catch (err) { engineRow = ''; }
+    }
+    if (!p.installed) {
+      const pct = p.total ? p.done / p.total : 0;
+      const hint = p.downloading
+        ? `<span style="display:flex;flex-direction:column;gap:6px;margin-top:4px"><span class="bar" style="width:min(320px,100%)"><i style="--p:${pct}"></i></span>${esc(mb(p.done))} of ${esc(mb(p.total || p.sizeBytes))}</span>`
+        : `The Phonon voice and the program that runs it, ${esc(mb(p.sizeBytes))}. Downloaded once, then listening works offline.${p.error ? `<br><span style="color:var(--bad)">${esc(p.error)}</span>` : ''}`;
+      box.innerHTML = engineRow + row('Voice', hint, p.downloading
+        ? `<button type="button" class="btn btn--ghost btn--md" data-voice-act="cancel">Cancel</button>`
+        : `<button type="button" class="btn btn--primary btn--md" data-voice-act="download">${icon('download', 15)} ${p.error ? 'Try again' : 'Download'}</button>`);
+    } else {
+      const groups = {};
+      (p.voices || []).forEach((v) => { (groups[v.group] = groups[v.group] || []).push(v); });
+      const pick = (key, cur, label) => `<span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><select class="select" data-voice="${key}" aria-label="${esc(label)}">${Object.keys(groups).map((g) => `<optgroup label="${esc(g)}">${groups[g].map((v) => `<option value="${esc(v.name)}" ${v.name === cur ? 'selected' : ''} title="${esc(v.description || '')}">${esc(v.name)}</option>`).join('')}</optgroup>`).join('')}</select><button type="button" class="btn btn--ghost btn--md" data-voice-act="preview" data-for="${key}">${icon('headphones', 15)} Preview</button></span>`;
+      box.innerHTML = engineRow + row('Narrator', 'Reads the story. Changing it makes chapters again in the new voice.', pick('listenNarrator', p.narrator, 'Narrator voice'))
+        + row('System voice', 'Reads status screens and pop-ups, with a light speaker sound. A different accent or gender from the narrator stands out best.', pick('listenSystem', p.system, 'System voice'))
+        + (p.program ? '' : row('Voice program missing', 'This build doesn’t include inkshelfs-voice.exe, so chapters can’t be read aloud yet.', ''))
+        + row('Voice download', `Phonon, ${esc(mb(p.diskBytes))}. Remove it to free the space; listening needs it downloaded again. Audio already made stays.`,
+          `<button type="button" class="btn btn--ghost btn--md" data-voice-act="remove">Remove</button>`);
+    }
+    $$('[data-voice]', box).forEach((sel) => sel.addEventListener('change', () => saveSettings({ [sel.dataset.voice]: sel.value })));
+    $$('[data-engine]', box).forEach((sel) => sel.addEventListener('change', async () => { await saveSettings({ listenEngine: sel.value }); paintVoices(); }));
+    $$('[data-voice-act]', box).forEach((b) => b.addEventListener('click', async () => {
+      const act = b.dataset.voiceAct;
+      if (act === 'download') { try { await api('DownloadVoices'); } catch (e) { toast(e.message, { tone: 'bad' }); } }
+      else if (act === 'cancel') { api('CancelVoiceDownload').catch(() => {}); }
+      else if (act === 'remove') {
+        const yes = await confirmDialog({ title: 'Remove the voice?', body: `This deletes the Phonon voice (${esc(mb(p.diskBytes))}). To listen again you’ll download it again.`, ok: 'Remove', danger: true });
+        if (!yes) return;
+        try { paintVoices(await api('RemoveVoices')); toast('Voice removed', { tone: 'ok' }); } catch (e) { toast(e.message, { tone: 'bad' }); }
+      }
+      else if (act === 'preview') {
+        const sel = $(`[data-voice="${b.dataset.for}"]`, box);
+        if (voicePreview) { voicePreview.pause(); voicePreview = null; }
+        const label = b.innerHTML;
+        b.disabled = true; b.textContent = 'Preparing…';
+        const a = new Audio('/library/_listen/preview?voice=' + encodeURIComponent(sel.value));
+        voicePreview = a;
+        a.addEventListener('playing', () => { b.textContent = 'Playing…'; });
+        a.addEventListener('ended', () => { b.disabled = false; b.innerHTML = label; });
+        a.addEventListener('error', () => { b.disabled = false; b.innerHTML = label; toast('Couldn’t play that voice. Is the voice program installed?', { tone: 'bad' }); });
+        a.play().catch(() => { b.disabled = false; b.innerHTML = label; });
+      }
+    }));
+  }
+  on('voicepack', (p) => { if (route().name === 'settings') paintVoices(p); });
+
+  // Listening audio is a cache: show its size and let it be cleared.
+  async function paintListenUse(u) {
+    const t = $('#listenUse'), h = $('#listenUseHint');
+    if (!t) return;
+    try { u = u || await api('GetListeningAudio'); } catch (e) { h.textContent = 'Listening isn’t available in this version.'; return; }
+    t.textContent = `${mb(u.bytes || 0)} of listening audio`;
+    h.textContent = u.chapters ? `${plural(u.chapters, 'chapter')} kept${u.pinned ? `, ${u.pinned} of them for offline listening` : ''}. Clearing deletes them; they’re made again when you play them.` : 'Nothing stored right now.';
+    // Per novel, largest first.
+    let box = $('#listenBooks');
+    const host = t.closest('.set-row');
+    if (!box && host) { box = document.createElement('div'); box.id = 'listenBooks'; host.after(box); }
+    if (!box) return;
+    box.innerHTML = (u.books || []).map((b) => {
+      const n = novelBySlug(b.slug);
+      return `<div class="set-row listen-book"><span class="set-row__txt"><b>${esc(n ? niceTitle(n.title) : b.slug)}</b><span>${esc(mb(b.bytes))} · ${plural(b.chapters, 'chapter')}${b.pinned ? ` · ${b.pinned} offline` : ''}</span></span>
+        <button type="button" class="btn btn--ghost btn--md" data-act="clear-book-audio" data-slug="${esc(b.slug)}">Clear</button></div>`;
+    }).join('');
+  }
+  async function clearBookAudio(slug) {
+    try { const u = await api('ClearBookAudio', slug); paintListenUse(u); toast('Audio cleared', { tone: 'ok' }); }
+    catch (e) { toast(e.message, { tone: 'bad' }); }
+  }
+  async function clearListeningAudio() {
+    try { const u = await api('ClearListeningAudio'); paintListenUse(u); toast('Listening audio cleared', { tone: 'ok' }); }
+    catch (e) { toast(e.message, { tone: 'bad' }); }
+  }
+
   // ---------------------------------------------------------------- backup
   let backupDlg = null;
   function backupProgress(title, done, total) {
     const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
-    const body = `<div style="display:flex;align-items:center;gap:12px">${spinner(18)}<b style="flex:1">${esc(title)}</b><span class="muted" style="font-size:13px">${esc(mb(done))} of ${esc(mb(total))}</span></div><div class="bar"><i style="--p:${(pct) / 100}"></i></div>`;
+    const body = `<div style="display:flex;align-items:center;gap:12px">${spinner(18)}<b style="flex:1">${esc(title)}</b><span class="muted" style="font-size:13px">${pct}%</span></div><div class="bar"><i style="--p:${pct / 100}"></i></div>
+      <div class="dialog__foot"><button type="button" class="btn" data-act="stop-backup">Cancel</button></div>`;
     if (backupDlg && document.body.contains(backupDlg)) { backupDlg.innerHTML = body; return; }
     backupDlg = openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}" aria-live="polite">${body}</div>`, { onClose: () => { backupDlg = null; } });
   }
+  // Settings the page keeps itself (reading, listening and so on).
+  function clientPrefs() {
+    const out = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (/^(na-reader|na-text|na-sort|na-kind|na-search-langs|ma-|ink-|lp-|na-listen|na-player)/.test(k) && !/na-last-/.test(k)) out[k] = localStorage.getItem(k);
+    }
+    return out;
+  }
+  let backupListener = null;
+  let backupStopped = false;
   async function backup() {
-    let label = 'Backing up your library…';
-    const off = (d) => { if (!d.restore) backupProgress(label, d.done, d.total); };
-    backupListener = off;
+    let sizes;
+    try { sizes = await api('GetBackupSizes'); } catch (e) { toast(e.message, { tone: 'bad' }); return; }
+    let novelsOnly = false;
+    const choice = sizes.manga
+      ? `<label style="display:flex;align-items:center;gap:10px;font-size:14px"><input type="checkbox" class="check" name="novels"> Novels only (${esc(mb(sizes.novels))})</label>` : '';
+    const res = await confirmDialog({ title: 'Back up library', body: `${sizes.manga ? `Novels and ${plural(sizes.manga, 'manga series', 'manga series')}` : 'All your novels'}, up to ${esc(mb(sizes.everything || sizes.novels))}. Downloads wait until it’s done. Made audio, voices and website sign-ins aren’t included.`, ok: 'Back up', extra: choice });
+    if (!res) return;
+    novelsOnly = !!res.novels;
+    backupStopped = false;
+    backupListener = (d) => { if (!d.restore) backupProgress('Backing up…', d.done, d.total); };
     try {
-      const r = await api('BackupLibrary');
+      const r = await api('BackupLibrary', { novelsOnly, client: clientPrefs() });
       backupListener = null;
       if (backupDlg) closeOverlay();
       if (!r) return;
-      toast(`Backup saved · ${r.fileName} · ${r.sizeMb || mb(r.bytes)}`, state.platform === 'desktop' ? { tone: 'ok', action: { label: 'Show in folder', fn: () => api('ShowFileInFolder', r.path).catch(() => {}) } } : { tone: 'ok' });
-    } catch (e) { backupListener = null; if (backupDlg) closeOverlay(); toast(`Backup failed: ${e.message}`, { tone: 'bad' }); }
+      toast(`Backup saved and checked · ${r.fileName} · ${r.sizeMb || mb(r.bytes)}`, state.platform === 'desktop' ? { tone: 'ok', timeout: 9000, action: { label: 'Show in folder', fn: () => api('ShowFileInFolder', r.path).catch(() => {}) } } : { tone: 'ok', timeout: 9000 });
+    } catch (e) { backupListener = null; if (backupDlg) closeOverlay(); if (!backupStopped) toast(`Backup failed: ${e.message}`, { tone: 'bad', timeout: 9000 }); else toast('Backup stopped. Nothing was kept.'); }
   }
-  let backupListener = null;
   async function restore() {
     let info;
-    try { info = await api('ChooseBackup'); } catch (e) { toast(e.message, { tone: 'bad' }); return; }
+    try { info = await api('ChooseBackup'); } catch (e) { toast(e.message, { tone: 'bad', timeout: 8000 }); return; }
     if (!info) return;
     const made = info.createdAt ? new Date(info.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
-    const ok = await confirmDialog({
+    const fact = (k, v) => `<span><span class="muted" style="font-size:12px;display:block">${k}</span><b>${esc(v)}</b></span>`;
+    const lines = [];
+    if (info.novelsOnly) lines.push('This backup has novels only.');
+    if (info.noManga) lines.push('It also has manga, which this device can’t show. Only the novels are restored.');
+    if (info.newHere) lines.push(`${plural(info.newHere, 'book')} ${info.newHere === 1 ? 'is' : 'are'} new to this device.`);
+    if (info.merged) lines.push(`${plural(info.merged, 'book')} you already have ${info.merged === 1 ? 'gets' : 'get'} any missing chapters and read marks. Your most recent place is used.`);
+    lines.push('Nothing on this device is deleted, and restored downloads stay paused.');
+    if (!info.room) { await confirmDialog({ title: 'There isn’t enough space', body: `Restoring this backup needs up to ${esc(info.sizeMb)}. Nothing was changed.`, ok: 'OK', cancel: 'Close' }); return; }
+    const res = await confirmDialog({
       title: 'Restore this backup?',
-      body: `<span style="display:flex;gap:24px;flex-wrap:wrap;margin:4px 0 10px"><span><span class="muted" style="font-size:12px;display:block">Made</span><b>${esc(made)}</b></span><span><span class="muted" style="font-size:12px;display:block">Novels</span><b>${num(info.novels)}</b></span><span><span class="muted" style="font-size:12px;display:block">Chapters</span><b>${num(info.chapters)}</b></span><span><span class="muted" style="font-size:12px;display:block">Size</span><b>${esc(info.sizeMb || mb(info.bytes))}</b></span></span>${info.newHere ? `${plural(info.newHere, 'novel')} ${info.newHere === 1 ? 'is' : 'are'} new to this device. ` : ''}${info.merged ? `${plural(info.merged, 'novel')} you already have will be merged: missing chapters are added, and whichever reading place is further along is kept.` : ''} Nothing on this device is deleted.`,
+      body: `<span style="display:flex;gap:24px;flex-wrap:wrap;margin:4px 0 10px">${fact('Made', made)}${fact('Novels', num(info.novels))}${info.manga ? fact('Manga', num(info.manga)) : ''}${fact('Size', info.sizeMb || mb(info.bytes))}</span>${lines.join(' ')}`,
       ok: 'Restore',
+      extra: `<label style="display:flex;align-items:center;gap:10px;font-size:14px"><input type="checkbox" class="check" name="settings" ${info.settings ? 'checked' : ''}> Use the settings from the backup</label>`,
     });
-    if (!ok) return;
+    if (!res) return;
+    backupStopped = false;
     backupListener = (d) => { if (d.restore) backupProgress('Restoring…', d.done, d.total); };
     try {
-      const r = await api('RestoreBackup', info.path);
+      const r = await api('RestoreBackup', info.path, { settings: !!res.settings });
       backupListener = null; if (backupDlg) closeOverlay();
-      toast(`Restored · ${plural(r.added || 0, 'novel')} added${r.merged ? `, ${num(r.merged)} merged` : ''}`, { tone: 'ok' });
-      loadLibrary();
-    } catch (e) { backupListener = null; if (backupDlg) closeOverlay(); toast(`Restore failed: ${e.message}`, { tone: 'bad' }); }
+      if (r.client) Object.keys(r.client).forEach((k) => { try { localStorage.setItem(k, r.client[k]); } catch (e) {} });
+      const parts = [`${plural(r.added || 0, 'book')} added`];
+      if (r.merged) parts.push(`${num(r.merged)} joined with yours`);
+      if (r.chapters) parts.push(`${plural(r.chapters, 'missing chapter')} added`);
+      toast(`Restored · ${parts.join(', ')}${(r.skipped || []).length ? `. Skipped: ${r.skipped.join('; ')}` : ''}`, { tone: 'ok', timeout: 10000 });
+      loadActivity(); loadLibrary();
+    } catch (e) { backupListener = null; if (backupDlg) closeOverlay(); if (backupStopped) toast('Restore stopped. Nothing was changed.'); else toast(`Restore failed: ${e.message}`, { tone: 'bad', timeout: 10000 }); }
   }
 
   // ================================================================ PALETTE & SHORTCUTS
@@ -1995,8 +2311,7 @@
     const actions = [
       { title: MG() ? 'Add a novel or manga' : 'Add a novel', key: '/', run: () => goAdd() },
       { title: 'Supported sites', run: () => { location.hash = '#/sites'; } },
-      { title: 'Get new chapters for every ongoing novel', run: catchUp },
-      { title: 'Full update of every novel (re-checks saved chapters, slow)', run: updateAll },
+      { title: 'Check all books for new chapters', run: catchUp },
       { title: `Theme: switch to ${THEME_LABEL[next]}`, key: 'T', run: cycleTheme },
       { title: 'Settings', run: () => { location.hash = '#/settings'; } },
       { title: 'Back up library', run: backup },
@@ -2080,29 +2395,45 @@
       }
       case 'search-optin': { const s = state.intake.search; if (s && s.result) searchStage(state.intake.searchToken, 'optin', s.result.optInSites); break; }
       case 'site-window': openSiteWindow(t.dataset.url || (state.intake.data && state.intake.data.url) || ''); break;
-      case 'stop': api('CancelTask').catch((er) => toast(er.message, { tone: 'bad' })); break;
-      case 'stop-all': api('CancelAll').then(loadActivity).catch((er) => toast(er.message, { tone: 'bad' })); break;
-      case 'unqueue': api('RemoveQueued', +t.dataset.id).then(loadActivity).catch((er) => toast(er.message, { tone: 'bad' })); break;
-      case 'toggle-log': state.showLog = !state.showLog; renderJobsEverywhere(); break;
-      case 'toggle-queue': state.showQueue = !state.showQueue; renderJobsEverywhere(); break;
-      case 'dismiss': dismissResult(t.dataset.rid); break;
-      case 'resume': {
-        const r = state.results.find((x) => x.id === t.dataset.rid);
-        if (!r) break;
-        dismissResult(r.id);
-        const d = r.data;
-        if (d.kind === 'update' && d.slug) updateNovel(d.slug);
-        else api('StartScrape', { url: d.url, startChapter: 0, endChapter: 0, concurrency: speedWorkers[state.settings.speed] || 4, skipImages: !state.settings.keepImages, fromPasted: false, force: false })
-          .then(loadActivity).catch((er) => toast(er.message, { tone: 'bad' }));
+      case 'job': api('JobAction', t.dataset.do, +t.dataset.id).catch((er) => toast(er.message, { tone: 'bad' })); break;
+      case 'stop-checks': batch.on = false; t.dataset.ids.split(',').forEach((id) => api('JobAction', 'cancel', +id).catch(() => {})); break;
+      case 'verify': verifySite(t.dataset.url); break;
+      case 'search-again': {
+        const sr = state.intake.search, token = state.intake.searchToken;
+        const again = () => { if (sr && sr === state.intake.search) searchStage(token, 'site:' + t.dataset.id, [t.dataset.name]); };
+        if (t.dataset.url) needVerify(t.dataset.url, again); else again();
         break;
       }
+      case 'toggle-log': state.showLog = !state.showLog; renderJobsEverywhere(); break;
+      case 'toggle-queue': state.showQueue = !state.showQueue; renderJobsEverywhere(); break;
+      case 'retry-manga': if (MG()) window.Manga.retry(slug); break;
+      case 'open-chapter': openChapter(slug, +t.dataset.n); break;
+      case 'download-more': api('DownloadChapters', slug, { from: lastNumber(slug) + 1 }).catch((er) => toast(er.message, { tone: 'bad' })); break;
+      case 'fill-gaps': {
+        const d = state.novel, g = gapsOf(d);
+        if (g.length) api('DownloadChapters', d.slug, { from: g[0].number, to: g[g.length - 1].number }).then(loadLibrary).catch((er) => toast(er.message, { tone: 'bad' }));
+        break;
+      }
+      case 'hide-gaps': store.set('na-gaps-' + state.novel.slug, gapCount(state.novel)); paintNovel(); break;
+      case 'go-back': api('GoBack', slug).then((ch) => { if (ch) location.href = `/library/${encodeURIComponent(slug)}/${ch}`; }).catch((er) => toast(er.message, { tone: 'bad' })); break;
+      case 'drop-back': api('DropBack', slug).then(loadLibrary).catch((er) => toast(er.message, { tone: 'bad' })); break;
+      case 'stop-backup': backupStopped = true; api('StopBackup').catch(() => {}); break;
       case 'update': updateNovel(slug); break;
       case 'retry': retryMissing(slug); break;
       case 'translate': translateNovel(slug); break;
-      case 'update-all': updateAll(); break;
       case 'catch-up': catchUp(); break;
       case 'epub': exportEpub(slug); break;
       case 'book-menu': e.preventDefault(); bookMenu(t, slug); break;
+      case 'pronunciation': openPronunciation(t.dataset.slug); break;
+      case 'cast': openCast(t.dataset.slug); break;
+      case 'offline': openOffline(t.dataset.slug); break;
+      case 'clear-book-audio': clearBookAudio(t.dataset.slug); break;
+      case 'ls-toggle': {
+        const ns = state.nowListening;
+        if (ns && ns.active && window.NovelBridge) { if (ns.want) window.NovelBridge.listenPause(); else window.NovelBridge.listenPlay(); }
+        break;
+      }
+      case 'ls-hide': store.set('na-ls-hide', t.dataset.at); paintListenStrip(); break;
       case 'novel-menu': novelMenu(t); break;
       case 'open-source': e.preventDefault(); if (state.novel && state.novel.url) openExternal(state.novel.url); break;
       case 'synopsis': state.synopsisOpen = !state.synopsisOpen; $('#synopsis').classList.toggle('is-open', state.synopsisOpen); t.textContent = state.synopsisOpen ? 'Less' : 'More'; break;
@@ -2111,9 +2442,11 @@
       case 'del-images': deleteImages(); break;
       case 'del-range': deleteRange(); break;
       case 'open-library': api('OpenLibraryFolder').catch(() => {}); break;
+      case 'clear-audio': clearListeningAudio(); break;
       case 'backup': backup(); break;
       case 'restore': restore(); break;
       case 'shortcuts': shortcuts(); break;
+      case 'wifi-setting': state.settingsAt = 'wifiOnly'; location.hash = '#/settings'; break;
       case 'close-overlay': closeOverlay(); break;
       case 'reading': readingDialog(); break;
       case 'focus-url': goAdd(); break;
@@ -2165,69 +2498,63 @@
   // "3:40 PM" for a unix-ms time.
   function clock(ms) { return ms ? new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'soon'; }
   function logLine(m) { const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); state.log.push(`${ts}  ${m}`); if (state.log.length > 400) state.log.splice(0, 100); }
-  on('queue', (a) => {
-    const prevSlug = state.activity.current && state.activity.current.slug;
-    state.activity = { current: a.current || null, queue: a.queue || [], waiting: a.waiting || '' };
+  let hadNeeds = new Set();
+  on('jobs', (snap) => {
+    const before = state.jobs.jobs.map((j) => j.id).join();
+    const wasChecking = state.novelSlug && checking(state.novelSlug);
+    state.jobs = { jobs: snap.jobs || [], finished: snap.finished || [] };
     scheduleJobs();
-    if (!a.current && !(a.queue || []).length) catchUpSummary();
-    if (prevSlug && !(a.current && a.current.slug === prevSlug)) setTimeout(loadLibrary, 200);
+    if (MG()) window.Manga.jobsChanged();
+    if (before !== state.jobs.jobs.map((j) => j.id).join()) reloadSoon();
+    if (route().name === 'novel' && state.novel && wasChecking !== checking(state.novelSlug)) paintNovel();
+    // A site that has just asked for a check.
+    const needs = state.jobs.jobs.filter((j) => j.state === 'needs');
+    needs.filter((j) => !hadNeeds.has(j.id)).forEach((j) => {
+      const name = hostOf(j.checkUrl) || 'A site';
+      notify(`${name} needs you`, `Complete its check to continue${j.title ? ' with ' + niceTitle(j.title) : ''}.`);
+      toast(`${name} needs you to continue`, { tone: 'warn', action: { label: 'Verify', fn: () => verifySite(j.checkUrl) }, timeout: 12000 });
+    });
+    hadNeeds = new Set(needs.map((j) => j.id));
+    batchDone();
   });
-  on('started', (d) => {
-    const c = state.activity.current;
-    if (c) { c.phase = 'downloading'; if (d.slug) c.slug = d.slug; if (d.title) c.title = d.title; }
-    logLine(`Started: ${d.title || ''}`);
-    scheduleJobs();
-    if (d.slug && !novelBySlug(d.slug)) loadLibrary();
-  });
-  on('status', (d) => {
-    const c = state.activity.current;
-    if (c) c.message = d.message;
-    state.lastStatusAt = Date.now();
-    if (d.message) logLine(d.message);
-    scheduleJobs();
-  });
-  on('progress', (p) => {
-    const c = state.activity.current;
-    state.lastProgressAt = Date.now();
-    if (c) { c.progress = p; c.challenge = ''; c.phase = p.stage === 'revising' ? 'revising' : 'downloading'; if (p.slug) c.slug = p.slug; if (p.title) c.title = p.title; }
-    if (p.chapterNum && p.stage !== 'revising') logLine(`Ch. ${p.chapterNum} ${p.status === 'err' ? 'failed' : p.status === 'gone' ? 'isn’t on the site' : 'saved'}${p.chapterTitle ? ' — ' + p.chapterTitle : ''}`);
-    scheduleJobs();
-  });
-  on('challenge', (d) => {
-    const c = state.activity.current;
-    const site = siteUrl(d.host);
-    const name = hostOf(site) || 'The site';
-    if (c) c.challenge = name;
-    logLine(`Needs you: ${name}`);
-    scheduleJobs();
-    notify(`${name} needs you`, c ? `Tick the check in the site window to keep downloading${c.title ? ' ' + c.title : ''}.` : 'Tick the check in the site window to continue.');
-    toast(`${name} needs you to continue`, { tone: 'warn', action: { label: 'Open site window', fn: () => openSiteWindow(site) }, timeout: 12000 });
-  });
-  function siteUrl(h) { h = String(h || '').trim(); if (!h) return ''; return /^https?:\/\//i.test(h) ? h : 'https://' + h; }
-  on('done', (d) => {
-    logLine(`Finished: ${d.title || ''}`);
-    addResult('done', d);
-    scheduleJobs();
-    loadLibrary();
-    if (d.catchUp) { catchUpDone(d); return; }
-    if (d.kind === 'update') {
-      const nw = (d.newChapters || []).length;
-      if (!d.auto || nw) notify(nw ? `${d.title}: ${plural(nw, 'new chapter')}` : `${d.title} is up to date`, nw ? 'Ready to read offline.' : 'Nothing changed on the site.');
-      if (nw) chime();
-    } else {
-      chime();
-      notify(`${d.title} is ready`, `${plural(d.ok || 0, 'chapter')} saved for offline reading.`);
-      if (route().name !== 'library' || document.hidden) toast(`${niceTitle(d.title)} is ready`, { tone: 'ok', action: { label: 'Start reading', fn: () => { location.href = `/library/${encodeURIComponent(d.slug)}/`; } } });
+  // A chapter was saved, or couldn't be: its row changes straight away.
+  on('chapter', (c) => {
+    logLine(`Ch. ${c.number} ${c.state === 'ok' ? 'saved' : c.state === 'gone' ? 'isn’t on the site' : c.state === 'locked' ? 'is paid on the site' : 'failed'}${c.title ? ' — ' + c.title : ''}${c.error ? ' (' + c.error + ')' : ''}`);
+    const d = state.novel;
+    if (d && d.slug === c.slug) {
+      const row = (d.chapters || []).find((x) => x.id === c.id);
+      if (row) {
+        if (row.state !== 'ok' && c.state === 'ok') d.cleanCount += 1;
+        Object.assign(row, { state: c.state, title: c.title, error: c.error || '', waiting: false, readerUrl: `/library/${c.slug}/${row.number}` });
+        if (route().name === 'novel') paintToc();
+      }
+      reloadSoon();
+    }
+    const o = state.opening;
+    if (o && o.slug === c.slug && o.number === c.number) {
+      state.opening = null;
+      const here = route().name === 'novel' && route().slug === c.slug && !overlayClose;
+      if (c.state !== 'ok') toast(`Chapter ${num(c.number)} couldn’t be opened. ${c.error || ''}`, { tone: 'bad' });
+      else if (here) o.go();
+      else toast(`Chapter ${num(c.number)} is ready`, { tone: 'ok', action: { label: 'Read', fn: o.go } });
+      if (here) paintToc();
     }
   });
-  on('stopped', (d) => { logLine(d.message || 'Stopped'); addResult('stopped', d); scheduleJobs(); loadLibrary(); });
-  on('error', (d) => {
-    logLine(`Error: ${d.message || ''}`);
-    if (d.slug || d.url || d.title) addResult('error', d);
-    else toast(cap(d.message) || 'Something went wrong', { tone: 'bad' });
-    scheduleJobs();
-    notify(`${niceTitle(d.title) || 'Download'} stopped`, d.message || '');
-    loadLibrary();
+  on('status', (d) => { if (d.message) logLine(d.message); });
+  on('checked', (d) => { reloadSoon(); if (!batchChecked(d)) checkedMessage(d); });
+  on('downloaded', (d) => {
+    const r = d.result || {};
+    reloadSoon();
+    if (!r.saved) return;
+    chime();
+    const what = r.found ? plural(r.saved, 'new chapter') : `${plural(r.saved, 'chapter')} saved`;
+    notify(r.found ? `${niceTitle(d.title)}: ${what}` : `${niceTitle(d.title)} is ready`, r.found ? 'Ready to read offline.' : `${what} for offline reading.`);
+    if (route().name !== 'library' && !(route().name === 'novel' && route().slug === d.slug)) toast(`${niceTitle(d.title)}: ${what}`, { tone: 'ok', action: { label: 'Open', fn: () => { location.hash = `#/novel/${encodeURIComponent(d.slug)}`; } } });
+  });
+  on('edits', () => reloadSoon());
+  on('library', (d) => {
+    reloadSoon();
+    if (d.deleted && route().name === 'novel' && route().slug === d.slug) goBackPage();
   });
   on('backup', (d) => { if (backupListener) backupListener(d); });
   // The background translator finished a chapter: refresh the open novel
@@ -2245,6 +2572,7 @@
     openOverlay, closeOverlay, confirmDialog, openMenu, closeMenu, coverHTML, toneOf, niceTitle,
     store, state, route, render, renderShelf, openSiteWindow, openExternal, goAdd, MARK, LOGO,
     isOverlayOpen: () => !!overlayClose,
+    needVerify, batchChecked, goBackPage, reloadSoon, confirm: confirmDialog,
     // Paste a link into the Add box and look it up (Sites page examples).
     addLink: (u) => {
       if (route().name !== 'library') location.hash = '#/';
@@ -2261,7 +2589,7 @@
     const activity = loadActivity();
     if (route().name === 'library') await Promise.race([activity, sleep(400)]);
     render();
-    try { const p = await api('Platform'); if (p) state.platform = p; } catch (e) {}
+    try { state.canListen = state.platform === 'desktop' || !!(await api('GetVoices')); } catch (e) { state.canListen = false; }
     document.documentElement.dataset.platform = state.platform;
     await Promise.all([activity, loadLibrary()]);
     if (route().name === 'library') { const u = $('#novelUrl'); if (state.intake.phase === 'idle' && !(u && (u.value || document.activeElement === u))) renderIntake(); }
@@ -2269,4 +2597,186 @@
   }
   window.addEventListener('focus', () => { if (route().name === 'library') loadLibrary(); });
   start();
+})();
+
+// ---------------------------------------------------------------- pronunciation
+// How names are said when listening, per novel: the novel's own list, and
+// names the detector thinks need a check. Play speaks the respelling in the
+// narrator's voice; saving re-renders only chapters that contain the name.
+(function () {
+  const NA = window.NA;
+  if (!NA) return;
+  let sayAudio = null;
+  function play(text, btn) {
+    if (!text) return;
+    if (sayAudio) sayAudio.pause();
+    const a = new Audio('/library/_listen/say?text=' + encodeURIComponent(text));
+    sayAudio = a;
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    const done = () => { btn.disabled = false; btn.innerHTML = label; };
+    a.addEventListener('ended', done);
+    a.addEventListener('error', () => { done(); NA.toast('Couldn’t play it. Is the voice downloaded?', { tone: 'bad' }); });
+    a.play().catch(done);
+  }
+  window.openPronunciation = async function (slug) {
+    const { esc, api, toast, openOverlay, icon, num, novelBySlug } = Object.assign({}, NA, { novelBySlug: (s) => NA.state.novels.find((n) => n.slug === s) });
+    const n = novelBySlug(slug);
+    const dlg = openOverlay(`<div class="dialog pron" role="dialog" aria-modal="true" aria-labelledby="prT">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h2 id="prT">How names are said</h2><button type="button" class="icon-btn icon-btn--sm" data-act="close-overlay" aria-label="Close">${icon('x', 16)}</button></div>
+      <p class="muted" style="font-size:13px;margin:-4px 0 0">Spell a name the way it sounds (“Xiao” → “Shyow”). It’s used in ${esc(n ? NA.niceTitle(n.title) : 'this novel')}; chapters with that name are made again.</p>
+      <form class="pron__add"><input class="input" name="term" placeholder="Name as written" aria-label="Name as written" autocomplete="off">
+        <input class="input" name="say" placeholder="Say it like" aria-label="Say it like" autocomplete="off">
+        <button type="button" class="btn btn--md" data-pr="play-add">${icon('play', 14)} Play</button><button type="submit" class="btn btn--primary btn--md">Add</button></form>
+      <div class="pron__lists" aria-live="polite"><p class="muted">${NA.spinner ? NA.spinner(16) : ''} Looking through the chapters…</p></div>
+      <div class="dialog__foot">${n && n.lastRead ? `<a class="btn btn--link" href="/library/${encodeURIComponent(slug)}/${n.lastRead}?spoken=1">See chapter ${num(n.lastRead)} as spoken</a>` : ''}<span class="spacer" style="flex:1"></span><button type="button" class="btn btn--primary" data-act="close-overlay">Done</button></div></div>`, { label: 'How names are said' });
+    const lists = dlg.querySelector('.pron__lists');
+    const row = (term, say, extra, kind) => `<div class="pron__row" data-term="${esc(term)}">
+        <b title="${esc(term)}">${esc(term)}</b>${extra ? `<span class="muted">${esc(extra)}</span>` : '<span></span>'}
+        <input class="input" value="${esc(say || '')}" placeholder="Say it like" aria-label="How to say ${esc(term)}">
+        <button type="button" class="btn btn--ghost btn--md" data-pr="play" aria-label="Play ${esc(term)}">${icon('play', 14)}</button>
+        <button type="button" class="btn btn--md" data-pr="${kind}">${kind === 'remove' ? 'Remove' : 'Save'}</button></div>`;
+    const paint = (p) => {
+      const mine = p.entries || [];
+      const review = (p.review || []).filter((c) => !mine.some((e) => e.term.toLowerCase() === c.term.toLowerCase()));
+      lists.innerHTML = (mine.length ? `<h3>Your list</h3>${mine.map((e) => row(e.term, e.respell, '', 'remove')).join('')}` : '')
+        + (review.length ? `<h3>Names to check</h3><p class="muted" style="font-size:13px;margin:0 0 6px">Found in the chapters. Play to hear how the narrator says it now; fix it if it’s wrong.</p>${review.map((c) => row(c.term, c.respell, `${num(c.count)}×`, 'save')).join('')}` : '')
+        + (!mine.length && !review.length ? '<p class="muted">No names to check. Add one above if the narrator says something wrong.</p>' : '');
+    };
+    const save = async (term, say) => {
+      try { const p = await api('SavePronunciation', slug, term, say); toast(say ? `“${term}” saved` : `“${term}” removed`, { tone: 'ok' }); return p; }
+      catch (err) { toast(err.message, { tone: 'bad' }); return null; }
+    };
+    let current = { entries: [], review: [] };
+    try { current = await api('GetPronunciations', slug); paint(current); } catch (err) { lists.innerHTML = `<p class="muted">${esc(err.message)}</p>`; }
+    dlg.querySelector('.pron__add').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = e.target, term = f.term.value.trim(), say = f.say.value.trim();
+      if (!term || !say) { toast('Type the name and how to say it.'); return; }
+      const p = await save(term, say);
+      if (p) { current.entries = p.entries; paint(current); f.reset(); }
+    });
+    dlg.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-pr]');
+      if (!b) return;
+      if (b.dataset.pr === 'play-add') { const f = dlg.querySelector('.pron__add'); play(f.say.value.trim() || f.term.value.trim(), b); return; }
+      const r = b.closest('.pron__row');
+      const term = r.dataset.term, input = r.querySelector('input');
+      if (b.dataset.pr === 'play') { play(input.value.trim() || term, b); return; }
+      const say = b.dataset.pr === 'remove' && !input.value.trim() ? '' : (b.dataset.pr === 'remove' ? '' : input.value.trim());
+      if (b.dataset.pr === 'save' && !say) { toast('Type how to say it first.'); return; }
+      const p = await save(term, say);
+      if (p) { current.entries = p.entries; paint(current); }
+    });
+    dlg.addEventListener('change', async (e) => {
+      // Editing a saved entry saves it when the field is left.
+      const r = e.target.closest('.pron__row');
+      if (!r || r.querySelector('[data-pr="remove"]') === null || !e.target.value.trim()) return;
+      const p = await save(r.dataset.term, e.target.value.trim());
+      if (p) current.entries = p.entries;
+    });
+  };
+})();
+
+// ---------------------------------------------------------------- cast
+// Voices for a novel's characters (full cast): who speaks, how often, and
+// a voice each, picked automatically or chosen. Play reads one of their
+// own lines in that voice.
+(function () {
+  const NA = window.NA;
+  if (!NA) return;
+  let audio = null;
+  window.openCast = async function (slug) {
+    const { esc, api, toast, openOverlay, icon, num } = NA;
+    const n = NA.state.novels.find((x) => x.slug === slug);
+    const dlg = openOverlay(`<div class="dialog pron cast" role="dialog" aria-modal="true" aria-labelledby="caT">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h2 id="caT">Cast</h2><button type="button" class="icon-btn icon-btn--sm" data-act="close-overlay" aria-label="Close">${icon('x', 16)}</button></div>
+      <p class="muted cast__mode" style="font-size:13px;margin:-4px 0 0"></p>
+      <div class="pron__lists" aria-live="polite"><p class="muted">Finding who speaks in ${esc(n ? NA.niceTitle(n.title) : 'this novel')}…</p></div>
+      <div class="dialog__foot"><span class="spacer" style="flex:1"></span><button type="button" class="btn btn--primary" data-act="close-overlay">Done</button></div></div>`, { label: 'Cast' });
+    const lists = dlg.querySelector('.pron__lists');
+    let cast;
+    const voiceOptions = (cur, auto) => {
+      const groups = {};
+      cast.voices.forEach((v) => { (groups[v.group] = groups[v.group] || []).push(v); });
+      return `<option value="" ${!cur ? 'selected' : ''}>Auto (${esc(auto || 'narrator')})</option>` + Object.keys(groups).map((g) => `<optgroup label="${esc(g)}">${groups[g].map((v) => `<option value="${esc(v.name)}" ${v.name === cur ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</optgroup>`).join('');
+    };
+    const gender = (g) => (g === 'f' ? 'she' : g === 'm' ? 'he' : '');
+    const paint = () => {
+      const mode = dlg.querySelector('.cast__mode');
+      mode.textContent = !cast.usable ? 'Character voices need the Phonon voice (Settings → Listening).'
+        : cast.mode === 'full' ? 'Full cast is on: characters speak in these voices. Changing one makes again only the chapters where they speak.'
+        : 'These voices are used when Settings → Listening → Who speaks is Full cast.';
+      lists.innerHTML = cast.characters.length ? cast.characters.map((c) => `<div class="pron__row" data-key="${esc(c.key)}" data-sample="${esc(c.sample || '')}">
+          <b title="${esc(c.name)}">${esc(c.name)}</b><span class="muted">${num(c.lines)} line${c.lines === 1 ? '' : 's'}${gender(c.gender) ? ' · ' + gender(c.gender) : ''}</span>
+          <select class="select" aria-label="Voice for ${esc(c.name)}" ${cast.usable ? '' : 'disabled'}>${voiceOptions(c.voice, c.auto)}</select>
+          <button type="button" class="btn btn--ghost btn--md" data-ca="play" aria-label="Play ${esc(c.name)}" ${cast.usable ? '' : 'disabled'}>${icon('play', 14)}</button><span></span></div>`).join('')
+        : '<p class="muted">No speakers found yet: lines are given to a character when the text says who speaks ("…," said Alex).</p>';
+    };
+    try { cast = await api('GetCast', slug); paint(); } catch (err) { lists.innerHTML = `<p class="muted">${esc(err.message)}</p>`; return; }
+    dlg.addEventListener('change', async (e) => {
+      const r = e.target.closest('.pron__row');
+      if (!r || e.target.tagName !== 'SELECT') return;
+      try { cast = await api('SaveCast', slug, r.dataset.key, e.target.value); paint(); toast('Voice saved', { tone: 'ok' }); }
+      catch (err) { toast(err.message, { tone: 'bad' }); }
+    });
+    dlg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-ca="play"]');
+      if (!b) return;
+      const r = b.closest('.pron__row');
+      const c = cast.characters.find((x) => x.key === r.dataset.key);
+      const voice = r.querySelector('select').value || (c && c.auto) || '';
+      const text = r.dataset.sample || ((c && c.name) ? `I am ${c.name}.` : 'Hello.');
+      if (audio) audio.pause();
+      audio = new Audio('/library/_listen/say?text=' + encodeURIComponent(text) + '&voice=' + encodeURIComponent(voice));
+      b.disabled = true;
+      const done = () => { b.disabled = false; };
+      audio.addEventListener('ended', done);
+      audio.addEventListener('error', () => { done(); toast('Couldn’t play that voice.', { tone: 'bad' }); });
+      audio.play().catch(done);
+    });
+  };
+})();
+
+// ---------------------------------------------------------------- offline
+// Prepare a novel's next chapters for listening without making them on the
+// spot (a flight, a phone that only just keeps up). They're kept outside
+// the normal audio limit until heard or removed.
+(function () {
+  const NA = window.NA;
+  if (!NA) return;
+  let timer = 0;
+  window.openOffline = async function (slug) {
+    const { esc, api, toast, openOverlay, icon, mb, plural } = NA;
+    const dlg = openOverlay(`<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="ofT">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><h2 id="ofT">Listen offline</h2><button type="button" class="icon-btn icon-btn--sm" data-act="close-overlay" aria-label="Close">${icon('x', 16)}</button></div>
+      <p class="muted" style="font-size:13px;margin:-4px 0 0">Makes the next chapters now, so they play straight away and at any speed. They’re kept until you’ve heard them or remove them.</p>
+      <div class="offline__body" aria-live="polite"><p class="muted">Checking…</p></div>
+      <div class="dialog__foot"><span class="spacer" style="flex:1"></span><button type="button" class="btn btn--primary" data-act="close-overlay">Done</button></div></div>`,
+      { label: 'Listen offline', onClose: () => clearTimeout(timer) });
+    const body = dlg.querySelector('.offline__body');
+    const paint = (o) => {
+      const busy = o.queued.length > 0;
+      const pct = busy ? o.ready / (o.ready + o.queued.length) : 1;
+      body.innerHTML = `${o.ready || busy ? `<div class="set-row"><span class="set-row__txt"><b>${plural(o.ready, 'chapter')} ready${o.ready ? ` · ${esc(mb(o.readyBytes))}` : ''}</b>
+          <span>${busy ? `Preparing ${plural(o.queued.length, 'more chapter')}${o.rendering ? ` (now chapter ${o.rendering})` : ''}… it carries on in the background.` : 'Ready to listen without waiting.'}</span>
+          ${busy ? `<span class="bar" style="width:min(320px,100%);margin-top:6px"><i style="--p:${pct}"></i></span>` : ''}</span>
+          <button type="button" class="btn btn--ghost btn--md" data-of="remove">${busy ? 'Stop' : 'Remove'}</button></div>` : ''}
+        <h3 style="font-size:13px;font-weight:600;color:var(--muted);margin:12px 0 6px">Prepare from chapter ${o.from}</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${o.estimates.map((n, i) => `<button type="button" class="btn btn--md" data-of="prep" data-n="${n}">Next ${n} · ~${esc(mb(o.estBytes[i]))}</button>`).join('') || '<span class="muted">No chapters to prepare.</span>'}</div>
+        <p class="muted" style="font-size:12px;margin-top:10px">Offline audio uses ${esc(mb(o.usedBytes))} of ${esc(mb(o.budgetBytes))}.</p>`;
+      clearTimeout(timer);
+      if (busy && document.body.contains(dlg)) timer = setTimeout(refresh, 2500);
+    };
+    const refresh = async () => { try { paint(await api('GetOffline', slug)); } catch (e) { body.innerHTML = `<p class="muted">${esc(e.message)}</p>`; } };
+    await refresh();
+    dlg.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-of]');
+      if (!b) return;
+      try {
+        if (b.dataset.of === 'prep') { paint(await api('PrepareOffline', slug, Number(b.dataset.n))); toast('Preparing chapters for offline listening', { tone: 'ok' }); }
+        else { paint(await api('RemoveOffline', slug)); toast('Offline audio released', { tone: 'ok' }); }
+      } catch (err) { toast(err.message, { tone: 'bad' }); }
+    });
+  };
 })();

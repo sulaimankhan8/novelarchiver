@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,8 @@ type Driver interface {
 	Capture() (string, error)
 	// Show makes the browser visible (true) or hides it (false).
 	Show(visible bool)
+	// Visible reports whether the user can see the browser now.
+	Visible() bool
 }
 
 // Driven implements the same fetch strategy as the Windows window on top of
@@ -36,6 +39,7 @@ type Driven struct {
 	d    Driver
 	opts Options
 
+	turns turns
 	navMu sync.RWMutex
 	sem   chan struct{}
 	gapMu sync.Mutex
@@ -95,6 +99,14 @@ func (b *Driven) polite(ctx context.Context) error {
 
 // Get implements fetch.Fetcher.
 func (b *Driven) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, error) {
+	p, err := b.get(ctx, rawURL, referer)
+	if err == nil {
+		fetch.Alive(ctx)
+	}
+	return p, err
+}
+
+func (b *Driven) get(ctx context.Context, rawURL, referer string) (*fetch.Page, error) {
 	if err := b.polite(ctx); err != nil {
 		return nil, err
 	}
@@ -104,6 +116,11 @@ func (b *Driven) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, 
 	if isAPI {
 		base = origin(referer)
 	}
+	done, err := b.turns.take(ctx, base, false)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	cur := decode(b.d.Current())
 	if origin(cur.URL) != base || isChallenge(cur.Title) {
 		start := rawURL
@@ -111,7 +128,7 @@ func (b *Driven) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, 
 			start = referer
 		}
 		b.navMu.Lock()
-		page, err := b.navigate(ctx, start, !isAPI)
+		page, err := b.navigate(ctx, start, !isAPI, false)
 		b.navMu.Unlock()
 		if err != nil {
 			return nil, err
@@ -127,7 +144,7 @@ func (b *Driven) Get(ctx context.Context, rawURL, referer string) (*fetch.Page, 
 	if !isAPI && (looksBlocked(page.Status, string(page.Body)) || looksLikeLoader(string(page.Body))) {
 		b.navMu.Lock()
 		defer b.navMu.Unlock()
-		return b.navigate(ctx, rawURL, true)
+		return b.navigate(ctx, rawURL, true, false)
 	}
 	if page.Status >= 400 {
 		return nil, &fetch.HTTPError{Status: page.Status, URL: rawURL}
@@ -154,7 +171,9 @@ func (b *Driven) inPageFetch(ctx context.Context, rawURL string) (*fetch.Page, e
 			}
 		}
 		raw, err := b.d.Fetch(rawURL)
-		if err != nil {
+		if err = windowErr(err); err == fetch.ErrNoWindow {
+			return nil, err // no point trying again until the screen is back
+		} else if err != nil {
 			lastErr = err
 			continue
 		}
@@ -168,29 +187,40 @@ func (b *Driven) inPageFetch(ctx context.Context, rawURL string) (*fetch.Page, e
 	return nil, lastErr
 }
 
-// navigate loads a page, waits out loaders, and gives the user time to
-// complete a human check (never automated). A page only counts as loaded
-// when neither its title nor its content is a human check.
-func (b *Driven) navigate(ctx context.Context, rawURL string, wantHTML bool) (*fetch.Page, error) {
+// Verify opens the window at url so the person can complete the site's
+// check, and waits, however long it takes, until the site lets the app in.
+// It returns ErrClosed if they close the window first.
+func (b *Driven) Verify(ctx context.Context, url string) error {
+	done, err := b.turns.take(ctx, origin(url), true)
+	if err != nil {
+		return err
+	}
+	defer done()
+	b.navMu.Lock()
+	defer b.navMu.Unlock()
+	b.d.Show(true)
+	defer b.d.Show(false)
+	_, err = b.navigate(ctx, url, false, true)
+	return err
+}
+
+// navigate loads a page and waits out loaders. A page only counts as loaded
+// when neither its title nor its content is a human check. A check that
+// doesn't go away by itself is a *fetch.CheckError, unless the person is
+// here to complete it (verify).
+func (b *Driven) navigate(ctx context.Context, rawURL string, wantHTML, verify bool) (*fetch.Page, error) {
 	raw, err := b.d.Load(rawURL)
 	if err != nil {
-		return nil, err
+		return nil, windowErr(err)
 	}
 	info := decode(raw)
-	deadline := time.Now().Add(45 * time.Second) // same as the shell's own page-load limit
-	challenged := false
+	start := time.Now()
+	deadline := start.Add(45 * time.Second) // same as the shell's own page-load limit
+	challenged, seen := false, false
 	challenge := func() {
-		if challenged {
-			return
-		}
-		challenged = true
-		deadline = time.Now().Add(3 * time.Minute)
-		b.d.Show(true)
-		if b.opts.OnStatus != nil {
-			b.opts.OnStatus("This site wants you to confirm you're human. Complete the check in the site browser.")
-		}
-		if b.opts.OnChallenge != nil {
-			b.opts.OnChallenge(origin(rawURL))
+		if !challenged {
+			challenged = true
+			deadline = time.Now().Add(checkGrace)
 		}
 	}
 	for {
@@ -209,10 +239,6 @@ func (b *Driven) navigate(ctx context.Context, rawURL string, wantHTML bool) (*f
 					challenge()
 				} else if p.Body != "" && !loading {
 					if challenged {
-						b.d.Show(false)
-						if b.opts.OnStatus != nil {
-							b.opts.OnStatus("Check passed; continuing.")
-						}
 						time.Sleep(1500 * time.Millisecond) // let the real page finish after the check
 						if raw2, err := b.d.Capture(); err == nil {
 							if p2 := decode(raw2); p2.Body != "" && p2.Ready != "loading" && !challengeBody(p2.Body) {
@@ -227,9 +253,17 @@ func (b *Driven) navigate(ctx context.Context, rawURL string, wantHTML bool) (*f
 				}
 			}
 		}
-		if time.Now().After(deadline) {
+		if verify {
+			// Showing it takes a moment, so it counts as closed only after
+			// it has been seen open (or never opened at all).
+			if b.d.Visible() {
+				seen = true
+			} else if seen || time.Since(start) > 10*time.Second {
+				return nil, ErrClosed
+			}
+		} else if time.Now().After(deadline) {
 			if challenged {
-				return nil, ErrChallengeTimeout
+				return nil, &fetch.CheckError{URL: rawURL}
 			}
 			return nil, fmt.Errorf("page took too long to load: %s", rawURL)
 		}
@@ -240,4 +274,17 @@ func (b *Driven) navigate(ctx context.Context, rawURL string, wantHTML bool) (*f
 		}
 		info = decode(b.d.Current())
 	}
+}
+
+// NoWindow is what the phone's site window answers when the app's screen is
+// closed (CoreHost.java says the same).
+const NoWindow = "Open InkShelfs to continue."
+
+// windowErr turns the window's "the app's screen is closed" answer into
+// fetch.ErrNoWindow, so downloads wait for it instead of failing chapters.
+func windowErr(err error) error {
+	if err != nil && strings.Contains(err.Error(), NoWindow) {
+		return fetch.ErrNoWindow
+	}
+	return err
 }

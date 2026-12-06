@@ -29,7 +29,12 @@ node_modules/
 # =====================
 *.exe
 *.apk
+# Built apps: dist/latest (fresh builds), dist/stable, dist/testing, dist/archive
+/dist/
 build/bin/
+build/voice/
+build/android/
+android/app/src/main/jniLibs/
 android/build/
 android/app/build/
 android/.gradle/
@@ -40,15 +45,10 @@ crash.log
 /novels/
 /library/
 
-# Go core built by build_apk.ps1
+# Go core built by scripts/build_apk.ps1
 android/app/libs/
 
 # Release signing (keep your key and passwords out of git)
 android/keystore.properties
 *.jks
 *.keystore
-
-# Saved site pages / chapters are local test data only (copyrighted text; never publish)
-test-fixtures/pages/
-test-fixtures/sample-chapters/
-test-fixtures/novels.json

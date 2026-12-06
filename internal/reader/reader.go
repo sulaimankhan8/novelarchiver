@@ -11,6 +11,7 @@ package reader
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"novelarchiver/internal/library"
+	"novelarchiver/internal/listen"
 )
 
 // Handler serves /library/... from a Store.
@@ -29,10 +31,24 @@ type Handler struct {
 	Translate func(ctx context.Context, slug string, n int) error
 	// Paused is how long Google has asked the app to wait (nil: never).
 	Paused func() time.Duration
+	// Listen renders chapters to audio for the player (nil: no listen mode).
+	Listen *listen.Service
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/library/")
+	if rest == "_listen/preview" && h.Listen != nil {
+		h.listenPreview(w, r)
+		return
+	}
+	if rest == "_listen/say" && h.Listen != nil {
+		h.listenSay(w, r)
+		return
+	}
+	if strings.HasPrefix(rest, "_listen/") {
+		h.listenAsset(w, r, strings.TrimPrefix(rest, "_listen/"))
+		return
+	}
 	parts := strings.SplitN(rest, "/", 2)
 	slug := parts[0]
 	sub := ""
@@ -48,6 +64,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case sub == "":
 		h.toc(w, b)
+	case sub == "place" || sub == "read":
+		h.progress(w, r, b, sub)
 	case sub == "cover":
 		if b.CoverFile == "" {
 			http.NotFound(w, r)
@@ -59,6 +77,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.ServeFile(w, r, p)
+	case strings.HasPrefix(sub, "listen/") && h.Listen != nil:
+		h.listenRoute(w, r, b, strings.TrimPrefix(sub, "listen/"))
 	case strings.HasPrefix(sub, "img/"):
 		p, err := h.Store.FilePath(slug, sub)
 		if err != nil {
@@ -70,6 +90,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(sub)
 		if err != nil {
 			http.NotFound(w, r)
+			return
+		}
+		switch r.URL.Query().Get("part") {
+		case "json":
+			h.chapterPart(w, b, n)
+			return
+		case "read":
+			h.readPart(w, r, b, n)
+			return
+		case "translate":
+			h.translatePart(w, r, b, n)
+			return
+		}
+		if r.URL.Query().Get("spoken") == "1" {
+			h.spoken(w, b, n)
 			return
 		}
 		trErr := ""
@@ -84,6 +119,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		h.chapter(w, b, n, r.URL.Query().Get("text") == "original", trErr, h.Translate != nil, ask == "")
 	}
+}
+
+// progress records the line being read (place?ch=&para=&off=), or that a
+// chapter was read to its end (read?ch=). They're GETs, because Android's
+// WebView hands POST bodies to no one.
+func (h *Handler) progress(w http.ResponseWriter, r *http.Request, b *library.Book, what string) {
+	q := r.URL.Query()
+	ch, err := strconv.Atoi(q.Get("ch"))
+	if err == nil && what == "read" {
+		err = h.Store.MarkRead(b.Slug, ch, ch, true)
+	} else if err == nil {
+		para, perr := strconv.Atoi(q.Get("para"))
+		off, oerr := strconv.ParseFloat(q.Get("off"), 64)
+		if err = errors.Join(perr, oerr); err == nil {
+			err = h.Store.SetLine(b.Slug, ch, para, off)
+		}
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type tocRow struct {
@@ -154,6 +211,13 @@ func (h *Handler) chapter(w http.ResponseWriter, b *library.Book, n int, origina
 	if !missing {
 		_ = h.Store.SetReading(b.Slug, n) // the library shows "Continue · Ch. n"
 	}
+	// Listening narrates the English text, so it's offered when that is
+	// what the page shows.
+	canListen := h.Listen != nil && !missing && (!foreign || showEN)
+	var place library.Place
+	if rd := h.Store.Reading(b.Slug); rd.Chapter == n {
+		place = rd.Place
+	}
 	prev, next := 0, 0
 	if idx > 0 {
 		prev = b.Chapters[idx-1].Number
@@ -161,12 +225,17 @@ func (h *Handler) chapter(w http.ResponseWriter, b *library.Book, n int, origina
 	if idx < len(b.Chapters)-1 {
 		next = b.Chapters[idx+1].Number
 	}
+	// Listening moves on to the next chapter it can read, and says which
+	// ones it skipped.
+	nextListen, skipped := listen.NextListenable(b, n)
 	render(w, chapterTmpl, map[string]any{
 		"Book": b, "Ch": c, "Body": template.HTML(body), "Missing": missing,
 		"Prev": prev, "Next": next, "Total": len(b.Chapters),
 		"Foreign": foreign, "ShowEN": showEN, "Untranslated": untranslated && !original,
 		"Lang": htmlLang, "Query": template.URL(query), "OrigLabel": origLabel(b.Language),
 		"CanTranslate": canTranslate && paused == 0, "TranslateErr": trErr, "Auto": auto, "PausedMin": pausedMin,
+		"Listen": canListen, "ResumeSeg": place.Seg, "Para": place.Para, "Off": place.Off,
+		"NextListen": nextListen, "SkipNote": listen.SkipNotice(b, skipped, nextListen),
 	})
 }
 
@@ -269,18 +338,20 @@ box-shadow:0 12px 24px -16px rgba(0,0,0,.35)}
 .aa-step button:disabled{opacity:.4;cursor:default}
 .aa-step output{min-width:4.5ch;text-align:center;font-variant-numeric:tabular-nums;color:var(--muted)}
 @media (max-width:640px){.aa-wide{display:none}.aa-row{flex-direction:column;align-items:stretch}.aa-seg{display:flex}.aa-seg button{flex:1}.aa-step{justify-content:space-between}}
-</style></head><body>
+</style>{{if .Listen}}
+<link rel="stylesheet" href="/library/_listen/player.css">{{end}}</head><body data-slug="{{.Book.Slug}}" data-ch="{{.Ch.Number}}"{{if not .Missing}} data-para="{{.Para}}" data-off="{{.Off}}"{{end}} data-book="{{.Book.Title}}"{{if .Listen}} data-listen="1" data-seg="{{.ResumeSeg}}" data-next-listen="{{.NextListen}}" data-skip-note="{{.SkipNote}}"{{end}}>
 <div class="bar">
  <a href="/#/novel/{{.Book.Slug}}" aria-label="Novel page and chapters">☰ Contents</a>
  <span class="title">{{.Book.Title}} — {{.Ch.Number}}/{{.Total}}</span>
  {{if .Foreign}}<span class="lang" role="group" aria-label="Text language"><a href="?" data-text="" aria-current="{{if .ShowEN}}true{{else}}false{{end}}" lang="en">EN</a><a href="?text=original" data-text="original" aria-current="{{if .ShowEN}}false{{else}}true{{end}}" lang="{{.Book.Language}}">{{.OrigLabel}}</a></span>{{end}}
+ {{if .Listen}}<button id="listen" type="button" aria-label="Listen to this chapter" aria-pressed="false" title="Listen (L)"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 14v-2a8 8 0 0 1 16 0v2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><rect x="3" y="14" width="5" height="7" rx="2" fill="currentColor"/><rect x="16" y="14" width="5" height="7" rx="2" fill="currentColor"/></svg></button>{{end}}
  <button id="theme" type="button" aria-label="Reading settings" aria-expanded="false" aria-controls="aa">Aa</button>
 </div>
 <div class="aa" id="aa" role="dialog" aria-label="Reading settings" hidden><div class="aa-in" id="aaIn"></div></div>
 <main><article>
 {{if .Missing}}<h1 class="ch-title">{{.Ch.Title}}</h1>
-<p class="missing">This chapter isn't downloaded{{if .Ch.Error}} ({{.Ch.Error}}){{end}}. Press <b>Update</b> on the <a href="/#/novel/{{.Book.Slug}}">novel page</a> to fetch it.</p>
-{{else}}{{if .Untranslated}}<p class="note" lang="en">{{if .Auto}}Translating this chapter…{{else if .TranslateErr}}Couldn't translate it: {{.TranslateErr}}{{else if .PausedMin}}Google Translate asked the app to take a break, so this chapter is shown as it was written. It's translated by itself in about {{.PausedMin}} min.{{else}}This chapter isn't translated yet, so it's shown as it was written.{{end}}{{if and .CanTranslate (not .Auto)}} <a class="tr-now" href="?translate=now" onclick="this.textContent='Translating…';this.setAttribute('aria-disabled','true')">Translate now</a>{{end}}</p>{{end}}{{.Body}}{{end}}
+<p class="missing">This chapter isn't downloaded{{if .Ch.Error}} ({{.Ch.Error}}){{end}}. Tap it on the <a href="/#/novel/{{.Book.Slug}}">novel page</a> to download and read it.</p>
+{{else}}{{if .Untranslated}}<p class="note" lang="en">{{if .Auto}}Translating this chapter…{{else if .TranslateErr}}Couldn't translate it: {{.TranslateErr}}{{else if .PausedMin}}Google Translate asked the app to take a break, so this chapter is shown as it was written. It's translated by itself in about {{.PausedMin}} min.{{else}}This chapter isn't translated yet, so it's shown as it was written.{{end}}{{if and .CanTranslate (not .Auto)}} <a class="tr-now" href="?translate=now" onclick="this.textContent='Translating…';this.setAttribute('aria-disabled','true')">Translate now</a>{{end}}</p>{{end}}<div id="ch-text">{{.Body}}</div>{{end}}
 </article>
 <nav class="nav">
  {{if .Prev}}<a href="{{.Prev}}{{.Query}}" rel="prev">← Previous</a>{{else}}<span>← Previous</span>{{end}}
@@ -301,6 +372,8 @@ box-shadow:0 12px 24px -16px rgba(0,0,0,.35)}
    if(s.lh)root.style.setProperty('--lh',s.lh); else root.style.removeProperty('--lh');
    root.style.setProperty('--measure',(s.width||40)+'rem'); }
  function save(){ try{localStorage.setItem(KEY,JSON.stringify(s))}catch(e){} }
+ // Keeps the line you were reading in place while the text reflows.
+ function keep(change){ if(window.naKeepPlace)window.naKeepPlace(change); else change() }
  apply();
  try{localStorage.setItem('na-last-{{.Book.Slug}}','{{.Ch.Number}}')}catch(e){}
  // Aa: the same reading settings as the app (Settings > Reading).
@@ -319,29 +392,147 @@ box-shadow:0 12px 24px -16px rgba(0,0,0,.35)}
  btn.onclick=function(e){ e.stopPropagation(); open(aa.hidden); };
  aa.addEventListener('click',function(e){
    var b=e.target.closest('button'); if(!b||b.disabled)return;
-   // Keep the line you were reading in place while the text reflows.
-   var y=window.scrollY, h=document.documentElement.scrollHeight;
    if(b.dataset.step){ s.size=Math.max(13,Math.min(30,(s.size||19)+Number(b.dataset.step))); if(s.size===19)delete s.size; }
    else { var k=b.dataset.k, v=b.dataset.v;
      if(k==='lh'||k==='width')v=Number(v);
      if(v===''||(k==='font'&&v==='serif')||(k==='align'&&v==='left')||(k==='lh'&&v===1.75)||(k==='width'&&v===40))delete s[k]; else s[k]=v; }
-   apply(); save(); paint();
-   var h2=document.documentElement.scrollHeight; if(h&&y>0)window.scrollTo(0,y*h2/h);
+   keep(apply); save(); paint();
  });
  document.addEventListener('click',function(e){ if(!aa.hidden&&!aa.contains(e.target))open(false); });
  document.addEventListener('keydown',function(e){
    if(e.target.tagName==='INPUT')return;
-   if(e.key==='ArrowRight'){var n=document.querySelector('a[rel=next]'); if(n)location.href=n.href}
-   if(e.key==='ArrowLeft'){var p=document.querySelector('a[rel=prev]'); if(p)location.href=p.href}
-   if(e.key==='+'||e.key==='='){s.size=Math.min(30,(s.size||19)+1);apply();save()}
-   if(e.key==='-'){s.size=Math.max(13,(s.size||19)-1);apply();save()}
-   if(e.key==='f'){s.font=s.font==='sans'?'':'sans'; if(!s.font)delete root.dataset.font; apply();save()}
+   if(e.key==='ArrowRight'){var n=document.querySelector('a[rel=next]'); if(n)n.click()}
+   if(e.key==='ArrowLeft'){var p=document.querySelector('a[rel=prev]'); if(p)p.click()}
+   if(e.key==='+'||e.key==='='){s.size=Math.min(30,(s.size||19)+1);keep(apply);save()}
+   if(e.key==='-'){s.size=Math.max(13,(s.size||19)-1);keep(apply);save()}
+   if(e.key==='f'){s.font=s.font==='sans'?'':'sans'; keep(apply);save()}
    if(e.key==='h'||e.key==='H'){location.href='/#/novel/{{.Book.Slug}}'}
    if(e.key==='Escape'&&!aa.hidden)open(false);
    if(!aa.hidden)paint();
  });
 })();
-</script></body></html>`))
+// Your place: the paragraph at the top of the screen, and how far through
+// its letters the top is. That finds the same line again at any text size or
+// width, even when a site puts the whole chapter in one block.
+(function(){
+ var art=document.querySelector('article'), d=document.body.dataset, bar=document.querySelector('.bar');
+ var base='/library/'+encodeURIComponent(d.slug)+'/', saved='', timer=0, noting=0, read='', moved=false, still='', here=null, width=innerWidth;
+ // While listening, the player can put the next chapter in this page: it
+ // changes data-ch and the links, so both are looked up each time.
+ // Moving between chapters replaces this page, so Back leaves the reader
+ // instead of going through every chapter opened.
+ document.addEventListener('click',function(e){
+   var a=e.target.closest&&e.target.closest('.nav a[rel]');
+   if(!a||e.defaultPrevented||e.ctrlKey||e.metaKey||e.shiftKey)return;
+   e.preventDefault(); if(a.rel==='next'&&ended())markRead(); save(); location.replace(a.href);
+ });
+ if(d.para===undefined||!art)return; // not saved: nothing to read
+ function send(q){ try{fetch(base+q,{keepalive:true}).catch(function(){})}catch(e){} }
+ function where(){ return d.ch+'@'+Math.round(scrollY)+'@'+innerWidth }
+ function top(){ return bar?Math.max(0,bar.getBoundingClientRect().bottom):0 }
+ function ended(){ return !!art&&d.para!==undefined&&art.getBoundingClientRect().bottom<=innerHeight+8 }
+ function markRead(){ if(read!==d.ch){ read=d.ch; send('read?ch='+d.ch) } }
+ // Finds the line at the top of the screen. It keeps the one it has when the
+ // page hasn't moved since it was put there (finding it again at another text
+ // size would move it back a little each time), and when the phone has just
+ // been turned and the page isn't back at its line yet.
+ function note(){
+   clearTimeout(noting); noting=0;
+   if(d.para===undefined||innerWidth!==width||still===where())return;
+   still=where();
+   var t=top()+1, els=blocks();
+   for(var i=0;i<els.length;i++){
+     var r=els[i].getBoundingClientRect();
+     if(r.height&&r.bottom>t){
+       var x=letters(els[i]), off=0;
+       if(r.top<t){
+         if(x.length){
+           // The first letter on a line that shows: lines go down the page.
+           var lo=0, hi=x.length-1;
+           while(lo<hi){ var mid=(lo+hi)>>1, q=x.at(mid); if(q&&q.bottom>t)hi=mid; else lo=mid+1 }
+           off=lo/x.length;
+         } else off=(t-r.top)/r.height;
+       }
+       here={ch:d.ch,para:i,off:off};
+       return;
+     }
+   }
+ }
+ function save(){
+   clearTimeout(timer); timer=0;
+   note();
+   if(!here||here.ch!==d.ch)return;
+   var at=here.ch+','+here.para+','+here.off.toFixed(6);
+   if(at===saved)return;
+   saved=at;
+   // Opening the page again at once (EN / Original) can be quicker than the
+   // request, so it's kept here for a moment too.
+   try{localStorage.setItem('na-place',JSON.stringify({k:d.slug+'/'+d.ch,para:here.para,off:here.off,t:Date.now()}))}catch(e){}
+   send('place?ch='+d.ch+'&para='+here.para+'&off='+here.off.toFixed(6));
+ }
+ // The chapter's paragraphs, headings, pictures and so on, wherever they are.
+ var BLOCK='p,h1,h2,h3,h4,h5,h6,li,pre,blockquote,table,figure,div,section,ul,ol';
+ function blocks(){
+   var out=[];
+   (function walk(el){ for(var c=el.firstElementChild;c;c=c.nextElementSibling){
+     if(c.tagName==='TABLE'||!c.querySelector(BLOCK))out.push(c); else walk(c) } })(art);
+   return out;
+ }
+ // The letters of a block: how many there are, and where each one is.
+ function letters(el){
+   var w=document.createTreeWalker(el,NodeFilter.SHOW_TEXT), nodes=[], n, len=0;
+   while((n=w.nextNode())){ nodes.push([len,n]); len+=n.length }
+   function one(k){
+     for(var i=nodes.length-1;i>=0;i--)if(nodes[i][0]<=k){
+       if(k-nodes[i][0]>=nodes[i][1].length)return null;
+       var g=document.createRange(); g.setStart(nodes[i][1],k-nodes[i][0]); g.setEnd(nodes[i][1],k-nodes[i][0]+1);
+       var b=g.getBoundingClientRect(); return b.height?b:null;
+     }
+     return null;
+   }
+   return {length:len, at:function(k){ // spaces at a line's end aren't anywhere: use the next letter
+     for(var i=k;i<len&&i<k+80;i++){ var b=one(i); if(b)return b }
+     for(i=k-1;i>=0&&i>k-80;i--){ b=one(i); if(b)return b }
+     return null } };
+ }
+ if('scrollRestoration' in history)history.scrollRestoration='manual';
+ function put(){
+   if(!here||here.ch!==d.ch)return;
+   var el=blocks()[here.para], off=here.off;
+   if(el&&(here.para||off)){
+     var r=el.getBoundingClientRect(), x=letters(el), y=r.top;
+     if(off&&x.length){ var b=x.at(Math.min(x.length-1,Math.round(off*x.length))); if(b)y=b.top }
+     else if(off)y=r.top+r.height*off;
+     window.scrollTo(0,Math.ceil(window.scrollY+y-top()));
+   }
+   still=where();
+ }
+ // Changes how the text looks, and goes back to the line being read.
+ window.naKeepPlace=function(change){ note(); change(); put() };
+ here={ch:d.ch,para:+d.para||0,off:+d.off||0};
+ saved=here.ch+','+here.para+','+here.off.toFixed(6); // the app has this one
+ try{
+   var lately=JSON.parse(localStorage.getItem('na-place')||'{}'), age=Date.now()-lately.t;
+   if(lately.k===d.slug+'/'+d.ch&&age>=0&&age<5000){ here.para=lately.para; here.off=lately.off }
+ }catch(e){}
+ put();
+ addEventListener('load',function(){ if(!moved)put() }); // images changed the heights
+ addEventListener('resize',function(){ // turned, or a window made wider
+   if(innerWidth===width)return;
+   width=innerWidth; put();
+   requestAnimationFrame(function(){ if(innerWidth===width)put() });
+ });
+ ['wheel','touchmove','keydown','mousedown'].forEach(function(ev){addEventListener(ev,function(){moved=true},{passive:true})});
+ addEventListener('scroll',function(){
+   if(!noting)noting=setTimeout(note,200);
+   if(!timer)timer=setTimeout(save,1500);
+   if(moved&&ended())markRead();
+ },{passive:true});
+ document.addEventListener('visibilitychange',function(){ if(document.hidden)save() });
+ addEventListener('pagehide',save);
+})();
+</script>{{if .Listen}}
+<script src="/library/_listen/player.js" defer></script>{{end}}</body></html>`))
 
 var tocTmpl = template.Must(template.New("toc").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

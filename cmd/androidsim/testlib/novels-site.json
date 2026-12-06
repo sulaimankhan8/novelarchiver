@@ -1,0 +1,31 @@
+{
+  "sites": [
+    {
+      "id": "localtales",
+      "name": "Local Tales",
+      "domains": [
+        "127.0.0.1"
+      ],
+      "status": "verified",
+      "fetchMode": "http",
+      "input": {
+        "novelUrl": "^https?://127\\.0\\.0\\.1:34200/novel/(?<slug>[a-z]+)/?$",
+        "chapterUrl": "^https?://127\\.0\\.0\\.1:34200/novel/(?<slug>[a-z]+)/c(?<ch>\\d+)$",
+        "novelFromChapter": "a.up@href"
+      },
+      "novel": {
+        "title": "h1",
+        "author": ".by",
+        "status": ".status",
+        "description": ".desc"
+      },
+      "toc": {
+        "strategy": "inline",
+        "items": "#list a"
+      },
+      "chapter": {
+        "content": "#text"
+      }
+    }
+  ]
+}

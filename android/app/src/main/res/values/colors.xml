@@ -1,5 +1,5 @@
 <resources>
-    <color name="bg_dark">#121417</color>
+    <color name="bg_dark">#0B0E14</color>
     <color name="primary_accent">#A8431F</color>
-    <color name="status_bar">#121417</color>
+    <color name="status_bar">#0B0E14</color>
 </resources>

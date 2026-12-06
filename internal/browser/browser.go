@@ -1,8 +1,8 @@
 // Package browser provides a fetch.Fetcher backed by a real browser engine
 // (WebView2 on Windows). Pages load exactly as they would in Edge, in a
 // window the user can see. When a site shows a "Verify you are human" check,
-// the window is brought to the front so the user can complete it; the app
-// never automates or bypasses such checks.
+// the request fails with a *fetch.CheckError, and Verify opens the window so
+// the user can complete it. The app never automates or bypasses such checks.
 package browser
 
 import (
@@ -14,6 +14,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"time"
 
 	"novelarchiver/internal/fetch"
 )
@@ -24,18 +25,16 @@ var ErrUnsupported = errors.New("the in-app browser is not available on this pla
 // ErrClosed means the user closed the browser window mid-request.
 var ErrClosed = errors.New("the site browser window was closed")
 
-// ErrChallengeTimeout means a human check was shown but not completed.
-var ErrChallengeTimeout = errors.New("the site's 'Verify you are human' check wasn't completed in time")
+// checkGrace is how long a check that shows up gets to go away by itself
+// (many do) before the person is asked.
+const checkGrace = 12 * time.Second
 
 // Options configures the browser window.
 type Options struct {
 	DataPath string // profile folder; cookies persist here between runs
-	// OnChallenge is called when a site shows a human check and the window
-	// has been brought to the front for the user.
-	OnChallenge func(host string)
 	// OnStatus receives short progress messages.
 	OnStatus func(msg string)
-	// Title is the window title; empty uses the NovelArchiver one.
+	// Title is the window title; empty uses the InkShelfs one.
 	Title string
 }
 

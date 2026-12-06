@@ -43,6 +43,323 @@ export namespace archiver {
 
 }
 
+export namespace lexicon {
+	
+	export class Candidate {
+	    term: string;
+	    count: number;
+	    kind: string;
+	    respell?: string;
+	    example?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Candidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.term = source["term"];
+	        this.count = source["count"];
+	        this.kind = source["kind"];
+	        this.respell = source["respell"];
+	        this.example = source["example"];
+	    }
+	}
+	export class Entry {
+	    term: string;
+	    aliases?: string[];
+	    respell?: string;
+	    phonemes?: string;
+	    note?: string;
+	    reviewed?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Entry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.term = source["term"];
+	        this.aliases = source["aliases"];
+	        this.respell = source["respell"];
+	        this.phonemes = source["phonemes"];
+	        this.note = source["note"];
+	        this.reviewed = source["reviewed"];
+	    }
+	}
+
+}
+
+export namespace listen {
+	
+	export class BookUsage {
+	    slug: string;
+	    chapters: number;
+	    bytes: number;
+	    pinned: number;
+	    pinnedBytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BookUsage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.slug = source["slug"];
+	        this.chapters = source["chapters"];
+	        this.bytes = source["bytes"];
+	        this.pinned = source["pinned"];
+	        this.pinnedBytes = source["pinnedBytes"];
+	    }
+	}
+	export class VoiceInfo {
+	    name: string;
+	    group: string;
+	    description?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VoiceInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.group = source["group"];
+	        this.description = source["description"];
+	    }
+	}
+	export class Character {
+	    key: string;
+	    name: string;
+	    lines: number;
+	    gender?: string;
+	    sample?: string;
+	    voice?: string;
+	    auto?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Character(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.name = source["name"];
+	        this.lines = source["lines"];
+	        this.gender = source["gender"];
+	        this.sample = source["sample"];
+	        this.voice = source["voice"];
+	        this.auto = source["auto"];
+	    }
+	}
+	export class Cast {
+	    mode: string;
+	    characters: Character[];
+	    voices: VoiceInfo[];
+	    usable: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Cast(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.characters = this.convertValues(source["characters"], Character);
+	        this.voices = this.convertValues(source["voices"], VoiceInfo);
+	        this.usable = source["usable"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class Limits {
+	    chapters: number;
+	    bytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Limits(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chapters = source["chapters"];
+	        this.bytes = source["bytes"];
+	    }
+	}
+	export class OfflineStatus {
+	    slug: string;
+	    ready: number;
+	    readyBytes: number;
+	    queued: number[];
+	    rendering: number;
+	    from: number;
+	    estimates: number[];
+	    estBytes: number[];
+	    budgetBytes: number;
+	    usedBytes: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new OfflineStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.slug = source["slug"];
+	        this.ready = source["ready"];
+	        this.readyBytes = source["readyBytes"];
+	        this.queued = source["queued"];
+	        this.rendering = source["rendering"];
+	        this.from = source["from"];
+	        this.estimates = source["estimates"];
+	        this.estBytes = source["estBytes"];
+	        this.budgetBytes = source["budgetBytes"];
+	        this.usedBytes = source["usedBytes"];
+	    }
+	}
+	export class PackStatus {
+	    name: string;
+	    sizeBytes: number;
+	    diskBytes: number;
+	    installed: boolean;
+	    program: boolean;
+	    downloading: boolean;
+	    done: number;
+	    total: number;
+	    error?: string;
+	    voices?: VoiceInfo[];
+	    narrator: string;
+	    system: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PackStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.sizeBytes = source["sizeBytes"];
+	        this.diskBytes = source["diskBytes"];
+	        this.installed = source["installed"];
+	        this.program = source["program"];
+	        this.downloading = source["downloading"];
+	        this.done = source["done"];
+	        this.total = source["total"];
+	        this.error = source["error"];
+	        this.voices = this.convertValues(source["voices"], VoiceInfo);
+	        this.narrator = source["narrator"];
+	        this.system = source["system"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Pronunciations {
+	    entries: lexicon.Entry[];
+	    review: lexicon.Candidate[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Pronunciations(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.entries = this.convertValues(source["entries"], lexicon.Entry);
+	        this.review = this.convertValues(source["review"], lexicon.Candidate);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class Usage {
+	    chapters: number;
+	    bytes: number;
+	    limits: Limits;
+	    pinned: number;
+	    pinnedBytes: number;
+	    books: BookUsage[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Usage(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chapters = source["chapters"];
+	        this.bytes = source["bytes"];
+	        this.limits = this.convertValues(source["limits"], Limits);
+	        this.pinned = source["pinned"];
+	        this.pinnedBytes = source["pinnedBytes"];
+	        this.books = this.convertValues(source["books"], BookUsage);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace manga {
 	
 	export class Job {
@@ -522,6 +839,17 @@ export namespace service {
 	    revise: string;
 	    updateOnOpen: boolean;
 	    wifiOnly: boolean;
+	    listenChapters: number;
+	    listenMB: number;
+	    listenNarrator: string;
+	    listenSystem: string;
+	    listenPauses: string;
+	    listenEngine: string;
+	    listenBoxes: string;
+	    listenNotes: string;
+	    listenChime: string;
+	    listenCast: string;
+	    listenSound: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -537,6 +865,17 @@ export namespace service {
 	        this.revise = source["revise"];
 	        this.updateOnOpen = source["updateOnOpen"];
 	        this.wifiOnly = source["wifiOnly"];
+	        this.listenChapters = source["listenChapters"];
+	        this.listenMB = source["listenMB"];
+	        this.listenNarrator = source["listenNarrator"];
+	        this.listenSystem = source["listenSystem"];
+	        this.listenPauses = source["listenPauses"];
+	        this.listenEngine = source["listenEngine"];
+	        this.listenBoxes = source["listenBoxes"];
+	        this.listenNotes = source["listenNotes"];
+	        this.listenChime = source["listenChime"];
+	        this.listenCast = source["listenCast"];
+	        this.listenSound = source["listenSound"];
 	    }
 	}
 	export class QueueItem {
@@ -908,6 +1247,8 @@ export namespace service {
 	    // Go type: time
 	    lastReadAt: any;
 	    // Go type: time
+	    listenedAt?: any;
+	    // Go type: time
 	    addedAt: any;
 	    // Go type: time
 	    updatedAt: any;
@@ -951,6 +1292,7 @@ export namespace service {
 	        this.revisedCount = source["revisedCount"];
 	        this.lastRead = source["lastRead"];
 	        this.lastReadAt = this.convertValues(source["lastReadAt"], null);
+	        this.listenedAt = this.convertValues(source["listenedAt"], null);
 	        this.addedAt = this.convertValues(source["addedAt"], null);
 	        this.updatedAt = this.convertValues(source["updatedAt"], null);
 	        this.checkedAt = this.convertValues(source["checkedAt"], null);
@@ -1008,6 +1350,8 @@ export namespace service {
 	    // Go type: time
 	    lastReadAt: any;
 	    // Go type: time
+	    listenedAt?: any;
+	    // Go type: time
 	    addedAt: any;
 	    // Go type: time
 	    updatedAt: any;
@@ -1049,6 +1393,7 @@ export namespace service {
 	        this.revisedCount = source["revisedCount"];
 	        this.lastRead = source["lastRead"];
 	        this.lastReadAt = this.convertValues(source["lastReadAt"], null);
+	        this.listenedAt = this.convertValues(source["listenedAt"], null);
 	        this.addedAt = this.convertValues(source["addedAt"], null);
 	        this.updatedAt = this.convertValues(source["updatedAt"], null);
 	        this.checkedAt = this.convertValues(source["checkedAt"], null);

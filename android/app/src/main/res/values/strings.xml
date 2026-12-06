@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">InkShelfs</string>
+    <!-- The page the app opens with. "/ui.html" is the new screens, and "/" the old ones. -->
+    <string name="start_page" translatable="false">/ui.html</string>
+    <!-- Whether it can be shared to. Only the new screens can take a shared link. -->
+    <bool name="share_links">true</bool>
 </resources>

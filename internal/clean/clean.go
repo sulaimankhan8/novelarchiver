@@ -80,6 +80,19 @@ func Chapter(rawHTML, title, baseURL string) Result {
 
 	root.Find(junkSelectors).Remove()
 
+	// Repeated text and page code from tags the site cut short (repair.go),
+	// before anything below looks at what a line says.
+	root.Find("p, div, td, li").Each(func(_ int, s *goquery.Selection) {
+		if s.Find("p, div, td, li").Length() > 0 {
+			return
+		}
+		if inner, err := s.Html(); err == nil {
+			if fixed, ok := repair(inner); ok {
+				s.SetHtml(fixed)
+			}
+		}
+	})
+
 	// Images: resolve lazy-load attributes and make URLs absolute.
 	var images []string
 	root.Find("img").Each(func(_ int, img *goquery.Selection) {

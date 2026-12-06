@@ -133,7 +133,7 @@ func EPUB(store *library.Store, slug string, w io.Writer, opts Options) (*Result
 			info += `<p>` + esc(strings.TrimSpace(para)) + `</p>`
 		}
 	}
-	info += fmt.Sprintf(`<p><small>Chapters %d–%d · saved from %s with NovelArchiver</small></p>`,
+	info += fmt.Sprintf(`<p><small>Chapters %d–%d · saved from %s with InkShelfs</small></p>`,
 		chapters[0].Number, chapters[len(chapters)-1].Number, esc(b.SiteName))
 	if err := add("OEBPS/title.xhtml", []byte(xhtmlPage(b.Title, info, "../"))); err != nil {
 		return nil, err

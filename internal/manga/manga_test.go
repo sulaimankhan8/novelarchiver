@@ -144,9 +144,10 @@ func TestMergeKeepsSavedChaptersAndFolders(t *testing.T) {
 	if keys["s.test/c1"] != 1 || keys["s.test/c2/"] != 2 || keys["s.test/c3"] != 3 {
 		t.Errorf("existing chapters lost their keys: %v", keys)
 	}
-	last := b.Chapters[len(b.Chapters)-1]
-	if !last.Removed || last.State != StateOK || last.Key != 3 {
-		t.Errorf("saved chapter the site dropped should be kept and marked: %+v", last)
+	// It stays where it was: after c2, before the new c4.
+	gone := b.Chapters[3]
+	if !gone.Removed || gone.State != StateOK || gone.Key != 3 || len(b.Chapters) != 5 {
+		t.Errorf("saved chapter the site dropped should be kept in place and marked: %+v", b.Chapters)
 	}
 	for i, c := range b.Chapters {
 		if c.Number != i+1 {

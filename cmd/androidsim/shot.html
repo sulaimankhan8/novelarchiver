@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- For check.mjs: the real app in a frame, with a style and theme, at one screen.
+     /__shot.html?style=midnight|paper&theme=dark|light|sepia&screen=library|book|bookscroll|booksearch|manga|mangascroll|reader -->
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;background:#000}iframe{display:block;border:0;width:100vw;height:100vh}</style></head>
+<body><iframe id="f" src="/ui.html"></iframe>
+<script>
+const q = new URLSearchParams(location.search), f = document.getElementById('f');
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+f.onload = async () => {
+  const w = f.contentWindow, d = f.contentDocument;
+  for (let i = 0; i < 80 && !(w.Ink && w.Ink.data && w.Ink.data.books && w.Ink.data.books.length); i++) await wait(150);
+  if (q.get('style')) d.documentElement.dataset.style = q.get('style');
+  d.documentElement.dataset.theme = q.get('theme') || 'dark';
+  if (w.Ink.bars) w.Ink.bars();
+  const s = q.get('screen') || 'library';
+  if (s.startsWith('book') || s === 'reader') { w.Ink.openBook('novel', q.get('slug') || 'lord-of-the-mysteries'); await wait(1200); }
+  if (s.startsWith('manga')) { let m; for (let i = 0; i < 60 && !(m = w.Ink.data.books.find((x) => x.kind === 'manga')); i++) await wait(150); if (m) w.Ink.openBook('manga', m.slug); await wait(1500); }
+  if (s === 'mangascroll') { w.Ink.topPage().el.scrollTop = 700; await wait(400); }
+  const pg = () => w.Ink.topPage().el;
+  if (s === 'bookscroll') { pg().scrollTop = 900; await wait(400); }
+  if (s === 'booksearch') { const i = pg().querySelector('[data-at="q"]'); pg().querySelector('[data-do="goto"]').click(); i.value = q.get('q') || '12'; i.dispatchEvent(new w.Event('input', { bubbles: true })); await wait(800); }
+  if (s === 'reader') await w.Ink.read('lord-of-the-mysteries', 3);
+  if (s === 'popup') { w.Ink.openBook('novel', 'lord-of-the-mysteries'); await wait(900); w.Ink.oops(new Error('Get "https://novelfull.com/x": dial tcp: lookup novelfull.com: no such host'), () => {}); }
+  await wait(2500);
+  document.title = 'ready';
+};
+</script></body></html>
