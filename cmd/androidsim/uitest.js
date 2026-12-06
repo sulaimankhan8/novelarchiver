@@ -805,7 +805,8 @@
       const letters = 'abcdefghijklmnopqrst'.split('');
       let gates = [];
       const gate = () => new Promise((r) => gates.push(r));
-      const langs = localStorage.getItem('na-search-langs'), more = localStorage.getItem('ink-search-more');
+      const langs = localStorage.getItem('na-search-langs'), more = localStorage.getItem('ink-search-more'), recent = localStorage.getItem('ink-recent-searches');
+      localStorage.removeItem('ink-recent-searches');
       localStorage.removeItem('na-search-langs');
       localStorage.removeItem('ink-search-more');
       await home();
@@ -814,6 +815,7 @@
       Ink.goTab('discover');
       try {
         ok('it starts with options and supported sites', !$('[data-at="before"]', dis).hidden && !note() && !titles().length);
+        ok('no recent searches yet', $('[data-at="recent"]', dis).hidden);
         ok('typing shows Search and Clear', (type('novel'), !$('[type="submit"]', dis).hidden && !$('[data-do="clear"]', dis).hidden));
 
         // Searching: what's shown stays still while more sites answer.
@@ -828,11 +830,13 @@
         };
         find('novel');
         await until(() => gates.length);
-        ok('it says it’s searching', /^Searching…/.test(line()), line());
+        ok('it says it’s searching, without “0 of 0”', line() === 'Searching sites…', line());
+        ok('a moving line and grey rows show it’s working', !$('[data-at="bar"]', dis).hidden && $$('.dis-ghost', dis).length === 4 && $('[type="submit"]', dis).classList.contains('busy'));
         gates.shift()();
         await until(() => titles().length === 10);
         ok('ten results first, with the rest a tap away', /Show 2 more/.test($('[data-at="more"]', dis).textContent), $('[data-at="more"]', dis).textContent);
         ok('and how far it’s got', line() === 'Searching… 2 of 3 sites', line());
+        ok('one grey row while more may come', $$('.dis-ghost', dis).length === 1 && !$('[data-at="ghosts"]', dis).hidden);
         const before = titles().join();
         await until(() => gates.length);
         gates.shift()();
@@ -840,6 +844,7 @@
         ok('later answers don’t move what’s shown', titles().join() === before, titles());
         ok('but do fill it in', /99 chapters/.test($$('.dis-hit', dis)[1].textContent), $$('.dis-hit', dis)[1].textContent);
         ok('the end says what was found', line() === '13 novels · 1 site didn’t answer', line());
+        ok('and the line and grey rows go', $('[data-at="bar"]', dis).hidden && $('[data-at="ghosts"]', dis).hidden && !$('[type="submit"]', dis).classList.contains('busy'));
         ok('other sites weren’t asked', calls.join() === 'quick,browser', calls);
         press('[data-do="more"]', dis);
         ok('Show more shows them, new ones last', titles().length === 13 && titles().includes('Novel z') && titles().slice(0, 10).join() === before);
@@ -860,6 +865,9 @@
         ok('Back returns to the results', page() === dis && titles().length === 13 && $('.scroll', dis).scrollTop === 200, $('.scroll', dis).scrollTop);
         Ink.back();
         ok('Back again clears them', page() === dis && !titles().length && !box.value && !$('[data-at="before"]', dis).hidden);
+        ok('recent searches are a tap away', !$('[data-at="recent"]', dis).hidden && $$('[data-at="recent"] .chip', dis).map((b) => b.textContent).join() === 'novel');
+        press('[data-do="forget"]', dis);
+        ok('and can be forgotten', $('[data-at="recent"]', dis).hidden && !localStorage.getItem('ink-recent-searches').includes('novel'));
 
         // A new search stops the last one.
         calls.length = 0;
@@ -1018,7 +1026,7 @@
       } finally {
         window.go.main.App = real;
         delete N.takeShared;
-        for (const [k, v] of [['na-search-langs', langs], ['ink-search-more', more]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+        for (const [k, v] of [['na-search-langs', langs], ['ink-search-more', more], ['ink-recent-searches', recent]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
         await home();
       }
     },

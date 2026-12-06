@@ -20,13 +20,15 @@
   // ---------------------------------------------------------------- the page
   const dis = el(`<section class="page dis" aria-label="Discover"><div class="scroll">
     <div class="stack dis-head"><h1 class="title">Discover</h1>
-      <form class="dis-find"><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Title or link" placeholder="Title or link">
-        <button type="button" class="text" data-do="paste">Paste</button><button type="button" class="ib" data-do="clear" aria-label="Clear" hidden>${icon('x')}</button><button type="submit" class="ib" aria-label="Search" hidden>${icon('search')}</button></form>
+      <form class="dis-find"><input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" aria-label="Title or link" placeholder="Search titles or paste a link">
+        <button type="button" class="text" data-do="paste">Paste</button><button type="button" class="ib" data-do="clear" aria-label="Clear" hidden>${icon('x')}</button><button type="submit" class="ib" aria-label="Search" hidden>${icon('search')}${icon('spin', 'spin')}</button></form>
       <button type="button" class="btn main only-wide" data-do="go">Search</button>
-      <p class="muted small">Titles find novels. For manga, paste a link.</p></div>
-    <div data-at="before"><button type="button" class="it go dis-row" data-do="options"><span class="grow"><b>Search options</b></span>${icon('next')}</button><button type="button" class="it go dis-row" data-do="sites"><span class="grow"><b>Supported sites</b></span>${icon('next')}</button></div>
-    <div class="dis-list"><div data-at="progress" class="line" style="border:0" hidden><p aria-live="polite"></p><button type="button" class="text" data-do="who">See sites</button></div>
+      <p class="muted small" data-at="tip">Titles find novels. For manga, paste a link.</p>
+      <div class="dis-recent" data-at="recent" hidden><div class="dis-sub"><h2>Recent</h2><button type="button" class="dis-forget" data-do="forget">Clear</button></div><div class="dis-chips"></div></div></div>
+    <div data-at="before" class="dis-before"><button type="button" class="it go dis-row" data-do="options"><span class="dis-ic">${icon('filter')}</span><span class="grow"><b>Search options</b><span class="muted small" data-at="optnote"></span></span>${icon('next')}</button><button type="button" class="it go dis-row" data-do="sites"><span class="dis-ic">${icon('list')}</span><span class="grow"><b>Supported sites</b><span class="muted small">Novels, manga and reader mode</span></span>${icon('next')}</button></div>
+    <div class="dis-list"><div class="dis-bar" data-at="bar" hidden></div><div data-at="progress" class="line" style="border:0" hidden><p aria-live="polite"></p><button type="button" class="text" data-do="who">See sites</button></div>
     <div data-at="hits"></div>
+    <div data-at="ghosts" class="dis-ghosts" aria-hidden="true" hidden></div>
     <div data-at="more" style="display:flex;justify-content:center;padding:14px 20px;border-top:1px solid var(--line)" hidden><button type="button" class="btn" data-do="more"></button></div>
     <div data-at="wait" class="line" hidden><p></p><button type="button" class="text" data-do="wait"></button></div></div>
     <div class="dis-side" data-at="side" hidden></div>
@@ -49,6 +51,22 @@
     $('[data-do="clear"]', form).hidden = !typed;
     $('[type="submit"]', form).hidden = !typed;
     at.before.hidden = !!find || !!note;
+    at.tip.hidden = (!!find || !!note) && !Ink.wide(); // on a wide window, the links beside it need its line
+    const recent = recents();
+    at.recent.hidden = !!find || !!note || !recent.length;
+    const rkey = recent.join('|');
+    if (at.recent.key !== rkey) {
+      at.recent.key = rkey;
+      $('.dis-chips', at.recent).innerHTML = recent.map((q) => `<button type="button" class="chip" data-do="again" data-q="${esc(q)}">${esc(q)}</button>`).join('');
+    }
+    set(at.optnote, ['zh', 'ja'].every((l) => langs().includes(l)) ? 'English, Chinese and Japanese sites' : 'English sites');
+    const busy = !!find && find.busy && !note;
+    at.bar.hidden = !busy;
+    $('[type="submit"]', form).classList.toggle('busy', busy);
+    // Grey rows where results will be, while sites are still answering.
+    const ghosts = busy ? (find.groups.length ? 1 : 4) : 0;
+    if (at.ghosts.childElementCount !== ghosts) at.ghosts.innerHTML = '<div class="dis-ghost"><i></i><span><i></i><i></i></span></div>'.repeat(ghosts);
+    at.ghosts.hidden = !ghosts;
     at.progress.hidden = !find || !!note;
     at.state.hidden = !note;
     const key = note ? JSON.stringify([note.title, note.text, note.busy, (note.acts || []).map((a) => a[0])]) : '';
@@ -83,7 +101,9 @@
     at.wait.run = slow ? find.skip : late ? () => again(late.id) : null;
     if (find) {
       const bad = find.sites.filter((s) => s.error || s.checkUrl).length, left2 = find.pending.length;
-      set($('p', at.progress), find.busy ? `Searching… ${num(find.sites.length)} of ${num(find.sites.length + left2)} sites` : [many(groups.length, 'novel'), bad ? `${many(bad, 'site')} didn’t answer` : ''].filter(Boolean).join(' · '));
+      // How many sites there are is known once the first ones answer.
+      const all2 = find.sites.length + left2;
+      set($('p', at.progress), find.busy ? (all2 ? `Searching… ${num(find.sites.length)} of ${num(all2)} sites` : 'Searching sites…') : [many(groups.length, 'novel'), bad ? `${many(bad, 'site')} didn’t answer` : ''].filter(Boolean).join(' · '));
     }
   }
   // Added since it was found.
@@ -127,10 +147,17 @@
 
   // ------------------------------------------------------------- searching
   const langs = () => store.get('na-search-langs', []) || [];
+  const recents = () => (store.get('ink-recent-searches', []) || []).slice(0, 6);
+  function remember(text) {
+    const t = String(text).trim();
+    if (!t || t.length > 80) return;
+    store.set('ink-recent-searches', [t].concat(recents().filter((q) => q.toLowerCase() !== t.toLowerCase())).slice(0, 6));
+  }
   const optIn = () => store.get('ink-search-more', false);
   async function search(text) {
     shut();
     const mine = ++turn;
+    remember(text);
     find = { text, groups: [], sites: [], pending: [], busy: true, all: false, last: null };
     note = null;
     paint();
@@ -217,7 +244,7 @@
     const before = JSON.stringify([langs(), optIn()]);
     const flip = (codes) => { const on = codes.every((c) => langs().includes(c)); store.set('na-search-langs', on ? langs().filter((l) => !codes.includes(l)) : Array.from(new Set(langs().concat(codes)))); };
     Ink.sheet(() => ({
-      title: 'Search options', cancel: 'Done', closed: () => { if (find && JSON.stringify([langs(), optIn()]) !== before) search(find.text); },
+      title: 'Search options', cancel: 'Done', closed: () => { if (find && JSON.stringify([langs(), optIn()]) !== before) search(find.text); else paint(); },
       items: [
         { sw: 'Chinese and Japanese sites', hint: 'InkShelfs translates after downloading', on: ['zh', 'ja'].every((l) => langs().includes(l)), run: () => flip(['zh', 'ja']) },
         { sw: find && find.last && (find.last.optInSites || []).length ? find.last.optInSites.join(' and ') : 'Royal Road and ScribbleHub', hint: 'You’ll need to verify you’re human', on: optIn(), run: () => store.set('ink-search-more', !optIn()) }],
@@ -584,6 +611,8 @@
 
   taps(dis, {
     paste, clear, options, who, go: () => go(input.value),
+    again: (b) => go(b.dataset.q),
+    forget: () => { store.set('ink-recent-searches', []); paint(); },
     wait: () => at.wait.run && at.wait.run(),
     sites: () => Ink.openSites(),
     more: () => { find.all = true; paint(); },

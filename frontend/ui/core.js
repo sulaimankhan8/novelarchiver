@@ -338,6 +338,8 @@
       // o.above is how much of what scrolls is covered at its top (a bar).
       go(i) { const s = sc(); s.scrollTop = Math.max(0, top(i) - height - (o.above ? o.above() : 0)); draw(false); },
       sees: (i) => { const s = sc(), above = o.above ? o.above() : 0; return top(i) >= s.scrollTop + above - height / 2 && top(i) + height / 2 <= s.scrollTop + s.clientHeight; },
+      // The row at the top of what shows (under a bar, if there is one).
+      first: () => { const s = sc(); return clamp(Math.floor((s.scrollTop + (o.above ? o.above() : 0) - boxTop(s)) / height), 0, Math.max(0, count - 1)); },
     };
   }
 

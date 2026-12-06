@@ -119,6 +119,8 @@ html:not(.wide) .only-wide, html:not(.wide) .lib-tools, html:not(.wide) .cm-side
 .wide .bk-find { position: relative; flex: none; flex-wrap: wrap; display: flex; align-items: center; gap: 8px; padding: 10px 14px 10px 24px; border-top: 0; border-bottom: 1px solid var(--line); }
 .wide .bk-find > .hs { order: 3; flex: 1 0 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
 .wide .bk-find > .text { order: 2; }
+.wide .bk-break { display: none; }
+.wide .bk-find > .hs { mask-image: none; }
 .wide .bk-none { position: absolute; top: 100%; left: 24px; }
 /* A mouse can't swipe a row along, so it takes another line instead. */
 .wide .hs { flex-wrap: wrap; overflow: visible; }
@@ -165,6 +167,11 @@ html:not(.wide) .dis-side { display: none !important; }
 .wide .it.dis-row { width: auto; min-height: 44px; padding: 0 10px; border: 0; border-radius: 8px; color: var(--accent); }
 .wide .it.dis-row b { font-weight: 600; }
 .wide .it.dis-row svg { display: none; }
+.wide .dis-before { margin: 0; border: 0; border-radius: 0; background: none; overflow: visible; }
+.wide .it.dis-row + .it.dis-row { border-top: 0; }
+.wide .it.dis-row .small, .wide .dis-ic { display: none; }
+.wide .dis-recent { flex: 1 0 100%; padding-bottom: 14px; }
+.wide .dis-list .dis-ghost { gap: 16px; padding: 14px 24px 14px 48px; }
 .wide .dis-list { grid-area: 3 / 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--line); }
 .wide .dis:not(.two) .dis-list { grid-column: 1 / -1; }
 .wide .dis.two .dis-list { border-right: 1px solid var(--line); }

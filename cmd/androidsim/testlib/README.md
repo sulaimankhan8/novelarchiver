@@ -22,3 +22,4 @@ The tests change the folder as they run (places, downloads, settings), so some g
 | `make_manga.py` | The two invented manga (needs Pillow) and their site profile |
 | `site.py` | The invented site the tests download from |
 | `novels-site.json`, `settings.json` | The novel site's profile, and the settings the tests expect |
+| `make_showcase.py` | A small, good-looking invented library and site for the download page's screenshots (see `../showcase.mjs`) |

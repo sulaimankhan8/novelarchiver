@@ -84,6 +84,10 @@
         if (i >= 0) list.go(i);
       },
       sees(n) { const i = shown.findIndex((c) => c.number === n); return i < 0 || list.sees(i); },
+      size: () => shown.length,
+      at: (i) => shown[i],
+      first: () => list.first(),
+      goAt: (i) => list.go(i),
     };
   };
 
@@ -103,10 +107,12 @@
         <div class="bk-do"><button type="button" class="btn main" data-do="main" data-at="main"></button>
           <button type="button" class="ib fill" aria-label="${comic ? 'Download next 10' : 'Listen'}" data-do="${comic ? 'ten' : 'listen'}" data-at="listen">${icon(comic ? 'down' : 'phones')}<span class="only-wide" aria-hidden="true" data-at="listenText">Listen</span></button>
           <button type="button" class="ib fill only-wide" aria-label="More for this book" data-do="menu">${icon('more', 'b')}</button></div></div>
-        <div class="line bk-line" data-at="lineBox"><p class="cut" data-at="line" aria-live="polite"></p><button type="button" class="text" data-do="line" data-at="lineDo"></button></div>
+        <div class="line bk-line" data-at="lineBox"><div class="bk-say"><p data-at="line" aria-live="polite"></p><small class="muted" data-at="checked" hidden></small></div>
+          <div class="bk-acts"><button type="button" class="text" data-do="line" data-at="lineDo"></button><button type="button" class="text quiet" data-do="check" data-at="checkDo" hidden>Check for new</button></div></div>
         <div class="backline" data-at="back" hidden><button type="button" class="text" data-do="go-back"></button><button type="button" class="ib" aria-label="Stay here and close this" data-do="drop-back">${icon('x')}</button></div></div>
       <div class="bk-main" data-at="chapters"><div class="bk-find" data-at="find">
           <label class="bk-q">${icon('search', 's')}<input type="search" data-at="q" placeholder="Search chapters" aria-label="Search chapters by number or title" enterkeyhint="search" autocomplete="off" spellcheck="false"></label>
+          <button type="button" class="bk-pages" data-do="pages" data-at="pages" aria-haspopup="dialog" hidden><span></span>${icon('down2')}</button><i class="bk-break"></i>
           <button type="button" class="text quiet" data-do="here" data-at="here2">You’re here</button>
           <div class="hs" role="group" aria-label="Show chapters" data-at="filters"></div>
           <p class="bk-none" data-at="none" hidden></p></div>
@@ -189,9 +195,15 @@
         text = one.label; tone = one.tone || ''; label = one.act || 'See'; lineRun = one.act ? one.run : notesSheet;
       }
       set(at.line, text);
-      at.line.className = 'cut ' + tone;
+      at.line.className = tone;
       Ink.act(at.lineDo, label);
       at.lineDo.disabled = off;
+      // Check for new is always there: beside a note or a download, it's a
+      // button of its own, with when it last looked under the note.
+      const own = label !== 'Check for new' && !off;
+      at.checkDo.hidden = !own;
+      at.checked.hidden = !own;
+      set(at.checked, own ? (checkedAt ? `Checked ${ago(checkedAt)}` : 'Not checked yet') : '');
       at.back.hidden = !x.back;
       set($('.text', at.back), x.back ? `Back to Ch. ${num(x.back)}` : '');
     }
@@ -256,6 +268,31 @@
         jump = 0;
       }
       hereBtn();
+      paintPages();
+    }
+    // Pages of 100 chapters: the button says which one is at the top, and
+    // opens the list of them.
+    const PAGE = 100;
+    const pageText = (p) => { const n = list.size(), a = list.at(p * PAGE), z = list.at(Math.min(n, (p + 1) * PAGE) - 1); return a && z ? `${num(a.number)}–${num(z.number)}` : ''; };
+    function paintPages() {
+      const n = b ? list.size() : 0;
+      at.pages.hidden = n <= PAGE;
+      if (n <= PAGE) return;
+      const t = pageText(Math.floor(list.first() / PAGE));
+      set($('span', at.pages), t);
+      attr(at.pages, 'aria-label', `Chapters ${t}. Choose others`);
+    }
+    let pageSoon = 0;
+    [root, at.scroll].forEach((s) => s.addEventListener('scroll', () => { if (!pageSoon) pageSoon = requestAnimationFrame(() => { pageSoon = 0; paintPages(); }); }, { passive: true }));
+    function pagesSheet() {
+      const n = list.size(), now = Math.floor(list.first() / PAGE), here = b.place ? Math.floor(list.index(b.place) / PAGE) : -1;
+      Ink.sheet({
+        title: 'Chapters', cancel: 'Close',
+        items: Array.from({ length: Math.ceil(n / PAGE) }, (_, p) => ({
+          menu: pageText(p), hint: p === here ? 'You’re here' : p === now ? 'Showing now' : '',
+          run: () => { list.goAt(p * PAGE); paintPages(); },
+        })),
+      });
     }
     function toChapter(n) {
       if (!n) return;
@@ -440,6 +477,8 @@
       listen: () => Ink.listen(slug),
       ten: () => { const l = next10(); if (l.length) get(l); },
       line: () => lineRun && lineRun(),
+      check: () => Ink.check(info()),
+      pages: pagesSheet,
       'go-back': () => (comic ? Ink.lookBack : Ink.goBackTo)(slug),
       'drop-back': () => { if (b) b.back = 0; at.back.hidden = true; call('DropBack').then(() => Ink.changed(id), oops); },
       filter: (btn) => {
